@@ -1,0 +1,175 @@
+/** Self-contained dark control page: stats header, ticket flow table, live SSE event tail. No external assets. */
+export const PANEL_HTML = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mastrapi 控制台</title>
+<style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #10141a; color: #d7dee8; font: 14px/1.55 ui-monospace, "SF Mono", Menlo, monospace; }
+header { display: flex; align-items: baseline; gap: 18px; padding: 14px 20px; border-bottom: 1px solid #232b36; }
+header h1 { font-size: 16px; margin: 0; color: #8ab4ff; }
+#stats { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: #8b98a9; }
+#stats b { color: #d7dee8; font-weight: 600; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; padding: 16px 20px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid #1c232d; vertical-align: top; }
+th { color: #6d7a8b; font-weight: 500; font-size: 12px; }
+tr.trow:hover { background: #161c25; cursor: pointer; }
+.chip { display: inline-block; padding: 0 8px; border-radius: 9px; font-size: 12px; border: 1px solid; }
+.st-open, .st-queued { color: #c9a86a; border-color: #4a3f2a; }
+.st-working { color: #6ab7ff; border-color: #24466b; }
+.st-ready { color: #6fd39a; border-color: #235238; }
+.st-failed { color: #ff7b72; border-color: #5c2b2b; }
+.st-ended { color: #8b98a9; border-color: #333c48; }
+.dim { color: #6d7a8b; }
+.steps { font-size: 12px; color: #8b98a9; }
+.steps span { margin-right: 8px; white-space: nowrap; }
+.num { text-align: right; }
+aside { border-left: 1px solid #232b36; padding-left: 14px; }
+aside h2, section h2 { font-size: 13px; color: #8ab4ff; margin: 0 0 8px; font-weight: 500; }
+#events { height: calc(100vh - 120px); overflow-y: auto; font-size: 12px; }
+#events div { padding: 2px 0; border-bottom: 1px solid #161c22; word-break: break-all; }
+#events .t { color: #4f5b6a; }
+#events .k { color: #8ab4ff; }
+#detail { margin-top: 12px; white-space: pre-wrap; background: #151b24; border: 1px solid #232b36; border-radius: 6px; padding: 10px; font-size: 12px; display: none; }
+#usage td { font-size: 12px; }
+a { color: #8ab4ff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>mastrapi 控制台</h1>
+  <div id="stats">载入中…</div>
+</header>
+<main>
+  <section>
+    <h2>任务流转</h2>
+    <table id="tickets"><thead><tr>
+      <th>ticket</th><th>stage</th><th>别名</th><th>用户@渠道</th><th>标题</th><th>逐段耗时</th><th class="num">in/out</th>
+    </tr></thead><tbody></tbody></table>
+    <div id="detail"></div>
+    <h2 style="margin-top:18px">用量汇总（user × channel × purpose × class × transport）</h2>
+    <table id="usage"><thead><tr>
+      <th>user</th><th>channel</th><th>purpose</th><th>class</th><th>transport</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">cost</th>
+    </tr></thead><tbody></tbody></table>
+  </section>
+  <aside>
+    <h2>事件流 <span id="live" class="dim">(SSE)</span></h2>
+    <div id="events"></div>
+  </aside>
+</main>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+  });
+}
+function fmtMs(ms) {
+  if (ms === null || ms === undefined) return "-";
+  return ms < 1000 ? ms + "ms" : (ms / 1000).toFixed(1) + "s";
+}
+function stepsHtml(steps) {
+  var out = "";
+  var prev = "";
+  for (var i = 0; i < steps.length; i++) {
+    out += "<span>" + esc(steps[i].stage) + " +" + fmtMs(steps[i].ms) + "</span>";
+  }
+  return '<div class="steps">' + out + "</div>";
+}
+function renderStats(s) {
+  $("stats").innerHTML =
+    "活跃 <b>" + s.active + "</b> 今日完成 <b>" + s.done_today + "</b> 今日失败 <b>" + s.failed +
+    "</b> 调用 <b>" + s.calls + "</b> in <b>" + s.tokens_in + "</b> out <b>" + s.tokens_out +
+    "</b> cost <b>" + s.cost.toFixed(4) + "</b>";
+}
+function renderTickets(tickets) {
+  var tb = $("tickets").querySelector("tbody");
+  tb.innerHTML = "";
+  tickets.forEach(function (t) {
+    var tr = document.createElement("tr");
+    tr.className = "trow";
+    tr.innerHTML =
+      "<td class=dim>" + esc(t.id) + "</td>" +
+      '<td><span class="chip st-' + esc(t.stage) + '">' + esc(t.stage) + "</span></td>" +
+      "<td>" + esc(t.alias) + "</td>" +
+      "<td>" + esc(t.user) + "@" + esc(t.channel) + "</td>" +
+      "<td>" + esc(t.title) + "</td>" +
+      "<td>" + stepsHtml(t.steps) + "</td>" +
+      '<td class="num">' + t.usage.tokens_in + " / " + t.usage.tokens_out + "</td>";
+    tr.onclick = function () { showDetail(t.id); };
+    tb.appendChild(tr);
+  });
+}
+function renderUsage(rows) {
+  var tb = $("usage").querySelector("tbody");
+  tb.innerHTML = "";
+  rows.forEach(function (r) {
+    var tr = document.createElement("tr");
+    tr.innerHTML =
+      "<td>" + esc(r.user) + "</td><td>" + esc(r.channel) + "</td><td>" + esc(r.purpose) + "</td>" +
+      "<td>" + esc(r.model_class) + "</td><td>" + esc(r.transport) + "</td>" +
+      '<td class="num">' + r.calls + '</td><td class="num">' + r.tokens_in + '</td>' +
+      '<td class="num">' + r.tokens_out + '</td><td class="num">' + r.cost.toFixed(4) + "</td>";
+    tb.appendChild(tr);
+  });
+}
+function pushEvent(ev) {
+  var box = $("events");
+  var d = document.createElement("div");
+  d.innerHTML = '<span class=t>' + esc((ev.ts || "").slice(11, 19)) + "</span> <span class=k>" +
+    esc(ev.type) + "</span> " + esc(ev.subject) +
+    (ev.data && ev.data.note ? ' <span class=t>(' + esc(ev.data.note) + ")</span>" : "");
+  box.appendChild(d);
+  while (box.childElementCount > 300) box.removeChild(box.firstElementChild);
+  box.scrollTop = box.scrollHeight;
+}
+function showDetail(id) {
+  fetch("/panel/state?ticket=" + encodeURIComponent(id))
+    .then(function (r) { return r.json(); })
+    .then(function (s) {
+      var d = s.detail;
+      if (!d || !d.ticket) { return; }
+      var lines = [];
+      lines.push("ticket   " + d.ticket.id + "  [" + d.ticket.stage + "]");
+      lines.push("brief    " + d.ticket.brief);
+      (d.timeline || []).forEach(function (x) {
+        lines.push("  " + (x.ts || "").slice(11, 23) + "  " + x.stage + (x.note ? "  (" + x.note + ")" : ""));
+      });
+      (d.assignments || []).forEach(function (a) {
+        lines.push("assign   " + a.id + "  " + a.status + "  in=" + a.tokens_in + " out=" + a.tokens_out + (a.error ? "  err=" + a.error : ""));
+      });
+      if (d.usage) {
+        lines.push("ledger   calls=" + d.usage.calls + " in=" + d.usage.tokens_in + " out=" + d.usage.tokens_out + " cache=" + d.usage.cache_read);
+      }
+      if (d.ticket.report) { lines.push("--- report ---"); lines.push(d.ticket.report); }
+      var el = $("detail");
+      el.style.display = "block";
+      el.textContent = lines.join("\\n");
+    });
+}
+function refresh() {
+  fetch("/panel/state")
+    .then(function (r) { return r.json(); })
+    .then(function (s) {
+      renderStats(s.stats);
+      renderTickets(s.tickets);
+      renderUsage(s.usageSummary);
+    })
+    .catch(function () {});
+}
+refresh();
+setInterval(refresh, 5000);
+var es = new EventSource("/panel/events");
+es.addEventListener("domain", function (e) {
+  try { pushEvent(JSON.parse(e.data)); } catch (err) {}
+});
+es.onopen = function () { $("live").textContent = "(SSE 已连接)"; };
+es.onerror = function () { $("live").textContent = "(重连中…)"; };
+</script>
+</body>
+</html>
+`;

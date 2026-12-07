@@ -6,6 +6,7 @@
   "dependencies": {
     "@mastrapi/core": "workspace:*",
     "@mastrapi/modelgw": "workspace:*",
-    "@mastrapi/kernel": "workspace:*"
+    "@mastrapi/kernel": "workspace:*",
+    "@mastrapi/webview": "workspace:*"
   }
 }

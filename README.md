@@ -16,16 +16,19 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
         │                         │
         │                         ▼
         │                  ModelGW :3470 /v1/chat/completions
-        │                  alias 路由(worker/report/scout/local…)
+        │                  Vercel AI SDK provider 注册表
+        │                  （openai-compatible：magpie/ollama/LM Studio/OpenAI；anthropic…）
         │                  X-Mastrap-Attribution → usage_ledger 每行落库
         ▼                  （provider/model/class/transport/tokens/latency）
    domain_events + stage_history（审计与耗时回放）
+   /panel 控制页：任务流转 + 逐段耗时 + token 台账 + SSE 实时事件
 ```
 
 - `packages/core`：Engine、域表（trigger/ticket/assignment/stage_history/effects/usage_ledger/domain_events），`node:sqlite`
-- `packages/modelgw`：OpenAI 兼容网关，alias→上游路由，流式 usage 抽取，计量唯一收口
+- `packages/modelgw`：OpenAI 兼容网关，内部走 **Vercel AI SDK**（`ai` + `@ai-sdk/openai-compatible` / `@ai-sdk/anthropic`）。alias→provider 注册表，wire↔SDK 双向转换（含 tools/tool_calls/流式 usage），计量唯一收口。上游是谁无所谓——magpie 只是众多 provider 之一
 - `packages/kernel`：pi 子进程池（slot 并发、超时、归因注入、agentdir 物化）
 - `packages/cli`：`mastrapi start|submit|ls|show|usage`
+- `packages/webview`：`/panel` 控制页（自包含单页 + SSE 事件流，零外部资源）
 
 设计细节见 [docs/DESIGN.md](docs/DESIGN.md)，调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
 
@@ -49,7 +52,8 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 ## 状态
 
 - [x] **M1** 无界面核心环：submit→worker→report、token 台账、stage 耗时、崩溃恢复（重放恰好一次）、并发 slot、长任务超时
-- [ ] **M2** pi 会话续跑（resume）、进程组回收、SSE 事件流 + 控制页（任务流转/耗时可视化）、定价表
+- [x] **M2a** 控制页 `/panel`（任务流转/逐段耗时/token/SSE 实时）、ModelGW 换装 Vercel AI SDK 多 provider、GitHub Actions CI（typecheck + 无网上游 smoke）
+- [ ] **M2b** pi 会话续跑（resume）、进程组回收、定价表
 - [ ] **M3** Router 对话层、Mastra 编排、quicksand 沙箱、Cloudflare Workers 远程执行、GitButler 虚拟分支、agent-git 会话归档、cron 插件（deepwiki 自动生成等）、extension 装载体系
 
 ## License

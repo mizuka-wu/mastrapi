@@ -2,9 +2,9 @@
   "port": 3470,
   "default_alias": "worker",
   "aliases": {
-    "worker": { "base": "http://127.0.0.1:3425/v1", "key": "any-string", "model": "auto/deepseek-flash", "class": "l", "transport": "gateway" },
-    "report": { "base": "http://127.0.0.1:3425/v1", "key": "any-string", "model": "auto/deepseek-flash", "class": "l", "transport": "gateway" },
+    "worker": { "provider": "openai-compatible", "base": "http://127.0.0.1:3425/v1", "key": "any-string", "model": "auto/deepseek-flash", "class": "l", "transport": "gateway" },
+    "report": { "provider": "openai-compatible", "base": "http://127.0.0.1:3425/v1", "key": "any-string", "model": "auto/deepseek-flash", "class": "l", "transport": "gateway" },
     "scout": { "base": "http://127.0.0.1:3425/v1", "key": "any-string", "model": "auto/lfm-3-1.7b:free", "class": "m", "transport": "gateway" },
-    "local": { "base": "http://127.0.0.1:11434/v1", "key": "ollama", "model": "qwen3-coder-next:latest", "class": "s", "transport": "local" }
+    "local": { "provider": "openai-compatible", "base": "http://127.0.0.1:11434/v1", "key": "ollama", "model": "qwen3-coder-next:latest", "class": "s", "transport": "local" }
   }
 }

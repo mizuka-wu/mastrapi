@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Engine, type TicketRow } from "@mastrapi/core";
 import { createGwServer, ensureGwConfig, type GwConfig } from "@mastrapi/modelgw";
 import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
+import { mountPanel } from "@mastrapi/webview";
 
 const stateDir = resolve(process.env.MASTRAPI_HOME ?? ".mastrapi");
 const gwPath = join(stateDir, "gw.json");
@@ -87,6 +88,7 @@ async function cmdStart(): Promise<void> {
   let config: GwConfig = ensureGwConfig(gwPath);
   const agentDir = materializeAgentDir(stateDir, config.port, Object.keys(config.aliases));
   const supervisor = new Supervisor(engine, agentDir, Number(process.env.MASTRAPI_SLOTS ?? "4"));
+  const panelRouter = mountPanel(engine);
   const timeoutMs = Number(process.env.MASTRAPI_WORKER_TIMEOUT_S ?? "900") * 1000;
 
   engine.onReport = printReport;
@@ -115,7 +117,7 @@ async function cmdStart(): Promise<void> {
       return config;
     },
     recordLedger: (rec) => engine.recordLedger(rec),
-    admin: (req, res, url) => adminRouter(engine, req, res, url),
+    admin: (req, res, url) => panelRouter(req, res, url) || adminRouter(engine, req, res, url),
   });
   await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
   writeFileSync(pidPath, String(process.pid));

@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export interface AliasConfig {
+  /** Wire adapter; magpie/ollama/lmstudio/openai all speak openai-compatible. */
+  provider?: "openai-compatible" | "anthropic";
   base: string;
   key: string;
   model: string;
@@ -41,6 +43,7 @@ const DEFAULTS: GwConfig = {
 function isAliasConfig(v: unknown): v is AliasConfig {
   if (!v || typeof v !== "object") return false;
   const o = v as Record<string, unknown>;
+  if (o.provider !== undefined && o.provider !== "openai-compatible" && o.provider !== "anthropic") return false;
   return typeof o.base === "string" && typeof o.key === "string" && typeof o.model === "string"
     && (o.class === "s" || o.class === "m" || o.class === "l" || o.class === "xl")
     && (o.transport === "gateway" || o.transport === "local" || o.transport === "direct");
