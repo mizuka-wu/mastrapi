@@ -1,0 +1,11 @@
+{
+  "name": "@mastrapi/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": { "mastrapi": "./src/main.ts" },
+  "dependencies": {
+    "@mastrapi/core": "workspace:*",
+    "@mastrapi/modelgw": "workspace:*",
+    "@mastrapi/kernel": "workspace:*"
+  }
+}

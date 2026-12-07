@@ -1,0 +1,386 @@
+# mastrapi 完整设计 v0.1
+
+日期：2026-12-06 · 前置阅读：[RESEARCH.md](RESEARCH.md)
+本设计在调研结论（方案 C）基础上，纳入四项新增能力与两条用户裁定：
+
+- 新增：Cloudflare Workers 额外算力、microsoft/quicksand 本地 VM 沙箱、cron 定期拉取托管仓库并生成 deepwiki（供项目快速查找）、agent-git 会话版本管理 + GitButler 虚拟分支协调多 agent 代码。
+- **裁定 A：用量统计必须全自建**，不依赖 magpie 的 key/台账做归因——magpie 只作模型传输通道（其 usage API 至多作对账参考）。
+- **裁定 B：整体采用 DSH 式 extension 架构**——核心不感知具体渠道与业务；平台只提供 primitives（trigger、cron、git、sandbox、worker、计量、面板插槽），功能（如 deepwiki）是**用这些 primitives 拼出来的插件**。
+- **裁定 C：产品主轴 = 省 token 的数字员工**——高频低智路径零成本（内置本地小模型）、端点级调度防侵蚀、工具面瘦身；控制面板可用浏览器内小模型（WebLLM）+ WebMCP 提供零 token 页面级 AI。见 §12。
+
+## 0. 需求清单
+
+| # | 需求 | 覆盖组件（§） |
+| --- | --- | --- |
+| R1 | Super-agent：连续、并行高效、主动、持久（DSH 双层/事件驱动/两级过滤/直通/投机执行/Watchdog） | §1 Core |
+| R2 | 执行引擎 = pi（Router 常驻会话 + Worker 会话） | §1/§2 |
+| R3 | 任务流转/耗时可视化面板 | §8 |
+| R4 | token 用量统计、模型分类、按人/渠道归因 | §3（自建 ModelGW） |
+| R5 | 任务审计（事件、回放、决策理由、预算） | §3.4 |
+| R6 | extension 拓展架构（DSH 同构，deepwiki=拼装插件） | §2 |
+| R7 | 沙箱执行：本地 VM（quicksand）+ 远端算力（Cloudflare） | §4 |
+| R8 | cron 托管仓库 → 更新 → deepwiki 生成 → 项目快速查找 | §5 |
+| R9 | 多 agent git 协调：GitButler 虚拟分支 | §6 |
+| R10 | 会话版本管理：agent-git 理念 | §7 |
+| R11 | 省 token 数字员工：内置小模型、端点调度、工具面瘦身、面板端 WebLLM/WebMCP | §12 |
+
+## 1. 总体架构
+
+```mermaid
+flowchart TB
+  subgraph EXT["入口与业务 = 扩展包（R6）"]
+    MG["magpie MCP 入口"]
+    IM["im-bridge / feishu / github<br/>（DSH dsh-* 同构）"]
+    RS["repo-sync（cron+git）"]
+    WG["wiki-gen（deepwiki 插件）"]
+    WD["watchdog"]
+  end
+  subgraph CORE["mastrapi daemon（Bun 常驻，launchd）"]
+    ENG["Engine 域状态机<br/>Trigger→Eval→Decision→Ticket→Assignment<br/>stage timing / Effects / Outbox / Policy"]
+    SCH["调度器：passes 事件循环 + cron<br/>+ 心跳 + 预算检查"]
+    KRN["pi 会话内核：Router 常驻会话 +<br/>Worker 会话池（并发槽/租约/空闲回收）"]
+    GW["ModelGW 自建模型代理（R4）<br/>OpenAI/Anthropic/Gemini 兼容<br/>→ 归因 ledger + tier/配额 → magpie"]
+    XR["扩展注册表：manifest/权限/生命周期"]
+  end
+  subgraph ENV["执行环境分级（R7）"]
+    H["L0 本地目录（信任）"]
+    Q["L1 Quicksand VM sidecar<br/>（Python，半信任）"]
+    C["L2 Cloudflare Containers /<br/>Dynamic Worker（不受信/爆发）"]
+  end
+  subgraph ST["存储（全自持）"]
+    DB[("SQLite：域表+usage ledger+<br/>schedule+repo 台账+wiki 索引")]
+    SV[("session-vault git（R10）")]
+    RC[("仓库镜像缓存 bare+worktree（R8）")]
+  end
+  MAG["magpie gateway（仅模型传输）"] --> LLM["各模型"]
+  PANEL["面板：stage 看板/时间线/Usage/扩展 Tab（§8）"]
+  EXT --> XR
+  XR --> SCH
+  RS --> SCH
+  RS --> RC
+  WG --> RC
+  WG --> DB
+  MG & IM --> ENG
+  SCH --> ENG
+  ENG --> KRN
+  KRN --> GW --> MAG --> LLM
+  KRN --> H & Q & C
+  ENG --> DB
+  KRN --> SV
+  RC --> SV
+  DB --> PANEL
+  WD -.-> KRN
+```
+
+### 1.1 设计原则
+
+1. **核心零业务**：Engine 不知道工单/GitHub/飞书/deepwiki；一切经 Trigger/Report/Effect 契约（DSH 原样）。
+2. **功能=拼装**：平台 primitive 只有七类——`trigger.register`、`schedule.cron/heartbeat`、`git.clone/pull/mirror`、`sandbox.exec`、`worker.dispatch`、`usage.emit`、`panel.tab/tool/mcp`。deepwiki 插件不含任何特权，用它写的 API 别的扩展也能写。
+3. **计量自持**：系统内所有模型调用（pi 会话、扩展 worker、deepwiki 生成器、甚至外部服务如 deepwiki-open）一律经 **ModelGW** 出口；ledger、tier、配额、预算全在本地。magpie 掉身份只影响传输可用性，不影响计量完整性。
+4. **单进程单写者**：Engine 唯一写 SQLite；扩展走 effect/租约边界；崩溃重启幂等（DSH 恢复语义）。
+5. **执行环境三档**（L0/L1/L2）由 Ticket 的 Mandate 声明，Policy 仲裁，不可越档。
+
+### 1.2 代码布局（Bun monorepo）
+
+```
+mastrapi/
+  packages/
+    core/        # Engine：域表、状态机、Policy、Effects、Outbox、事件流
+    kernel/      # pi 会话内核（createAgentSession、事件→域、passes、cron）
+    modelgw/     # 模型代理 + ledger + tier/配额
+    sandbox/     # L1 quicksand python sidecar + JSON-RPC 桥；L2 CF 客户端
+    repofs/      # git primitives：bare 镜像、worktree、GitButler 集成
+    search/      # wiki/仓库 embedding 索引（sqlite-vec）
+    panel/       # SvelteKit + SSE，tab 注册
+    sdk/         # 扩展 SDK：manifest、capability、类型
+  ext/           # 一方扩展：im-bridge、feishu、github、repo-sync、
+                 # wiki-gen、search、watchdog、magpie-entry(MCP)
+  services/      # 可选三方：deepwiki-open(compose)、quicksand(uv)
+```
+
+## 2. Extension 系统（R6，DSH 同构）
+
+### 2.1 两种形态
+
+| 形态 | 载体 | 例 | 边界 |
+| --- | --- | --- | --- |
+| 进程内扩展 | npm workspace 包，`main(ctx: ExtensionContext)` | repo-sync、wiki-gen、feishu | TS 强类型 capability，权限 manifest 声明；仍是受信代码（DSH 的"插件=受信代码"立场沿用），但**只能经 capability 触达外部**，不开裸 fs/net |
+| Sidecar 扩展 | 独立进程（Python/Node/容器），HTTP/JSON-RPC + 令牌 | quicksand 桥、deepwiki-open、CF 适配 | 内核只当外部服务探活；崩溃不影响核心 |
+
+### 2.2 Manifest 与 capability
+
+```jsonc
+// ext/wiki-gen/manifest.jsonc
+{
+  "id": "wiki-gen", "version": "0.1",
+  "requires": ["schedule", "git", "worker", "usage", "panel", "mcp"],
+  "config": { "reposFrom": "repo-sync", "tier": "worker.default" }
+}
+```
+
+`ExtensionContext` 提供的全部原语（内核唯一对外面）：
+
+| capability | 提供 | 落点 |
+| --- | --- | --- |
+| `trigger.register(source)` | 注册 TriggerSource，投喂消息（渠道插件用） | Engine |
+| `schedule.cron(expr, handler)` / `heartbeat(ms, handler)` | 持久化定时任务（重启续跑、错过补偿策略可配） | §1 调度器 |
+| `git.mirror(repo)` / `git.pull(repo)` / `git.worktree(...)` | 托管仓库镜像与检出（凭据由内核持，扩展拿路径不拿 token） | repofs |
+| `sandbox.exec(env, cmd, opts)` | 在 Mandate 允许档位跑命令（L0/L1/L2） | §4 |
+| `worker.dispatch(spec)` → `Ticket` | 起一个 pi Worker 会话干一件事（经 Router/Policy，可标 `autonomous` 免评估） | Engine |
+| `usage.emit(record)` | 上报**经 ModelGW 之外**发生的调用（回填，默认拒收无 gw_request_id 的记录） | ledger |
+| `panel.tab(route, component)` / `panel.tool(...)` / `mcp.server(...)` | 加面板 Tab、加 Router 可 @ 的工具、暴露 MCP 工具 | §8/§3 |
+| `kv` / `bus.on(domainEvent)` | 扩展私有状态（前缀隔离）、订阅域事件 | SQLite |
+
+配置分层沿用 DSH：用户设置（`settings.jsonc`）、扩展设置（manifest `config`）、机器级绑定（source→渠道账号、用户表、密钥）三层；Policy 变更全走有版本号的 `settings.changed` 事件（审计）。
+
+### 2.3 生命周期与故障隔离
+
+- 启动顺序：core 表迁移 → ModelGW 监听 → 扩展按依赖启动；sidecar 探活失败 = 标记 degraded，不停摆核心。
+- 扩展 handler 抛错/超时只影响其自身任务；schedule 任务失败进重试退避（同 Effects 队列语义）。
+- 扩展不得直接 import `core` 内部模块（lint 规则 `no-restricted-imports` 强制），只依赖 `sdk` 类型。
+
+## 3. 计量与审计（R4/R5，全自建）
+
+### 3.1 ModelGW：唯一模型出口
+
+进程内 HTTP 服务（同机端口，仅本机监听），兼容 OpenAI `/v1/chat/completions`（+`/v1/responses`）、Anthropic `/v1/messages`（+`count_tokens`），转发到 magpie gateway（或直连 provider 兜底 key）：
+
+```
+请求侧：解析 header: X-Mastrap-Attribution = {user, channel, ticket?, assignment?, purpose}
+        （pi 会话由内核按 AgentSession provider 配置注入；sidecar 用各自 key 映射默认归属）
+        → 查 tier 映射（逻辑档→实际模型/路由组）→ 配额预检（soft/hard）
+        → 转发 magpie（透传流式 SSE）→ 从流尾 usage 帧提取 token
+响应侧：落 ledger 一行
+```
+
+要点：
+- token 数字**以 provider 响应的 usage 为准**（不信任 pi 自报；pi 事件 usage 用作交叉校验，差异>5% 报警）。
+- 流式中断/重试也入账（重试记 `retry_of` 关联）；缓存读/写分开记。
+- magpie 不可达：按 Policy 降级直连兜底 key 或排队拒绝，Ledger 记 `transport=fallback|rejected`——计量完整性与 magpie 无关（裁定 A 的落点）。
+- sidecar/三方服务（quicksand 内的 agent、deepwiki-open）各发一把 gw key，无 attribution header 时以 key→默认归属，仍进同一 ledger。
+
+### 3.2 ledger 与派生报表
+
+`usage_ledger(id, ts, gw_request_id, user, channel, purpose, ticket?, assignment?, session_id?, provider, model_id, model_class, in, out, cache_r, cache_w, cost_micro, transport, status, latency_ms, retry_of?)`
+
+- 派生：`v_usage_user_channel_day`、`v_usage_ticket`（任务成本）、`v_latency`（p50/p95，DSH 口径）；物化视图定时增量。
+- 预算：用户×月、渠道×月、Ticket×任务三档，soft=提醒（Router notice），hard=ModelGW 拒绝 + Policy 拒起新 Ticket。
+- magpie 可选对账：若其 usage API 可用，每日拉一次与 ledger 对比出 diff 报表（仅供置信，不参与归因，裁定 A）。
+
+### 3.3 模型分类
+
+本地 `model_catalog`（从 magpie `/v1/models` 定期同步 + 手工补充直连模型）：`model_id, display, provider, reasoning, ctx_window, modalities, kind, capability_tags[], cost_class(s/m/l/xl)`；tier 映射 `router/eval/worker/aux` → `{mode: manual|auto, candidates[], fallback}`。auto=按任务特征（上下文长、推理标签、模态）在候选内选最便宜满足者，选择理由写进 ledger（`tier_reason`）。
+
+### 3.4 审计三层（修订版）
+
+| 层 | 内容 | 载体 |
+| --- | --- | --- |
+| 域事件流 | `trigger.received / eval.* / decision.recorded(via,reason,policyVersion) / ticket.* / assignment.* / policy.changed` | SQLite append-only |
+| 用量台账 | §3.2 每次调用 | SQLite |
+| 会话回放 | pi JSONL 树 + session-vault git 快照（§7） | 文件系统 + git |
+
+三表以 `ticket_id/assignment_id/session_id/gw_request_id` 互查；stage_history 时间戳供面板时间线与耗时报表；原始事件 90 天滚动、域事件与 ledger 永久。
+
+## 4. 执行环境三档（R7）
+
+| 档 | 载体 | 用于 | 隔离与网络 | 实现要点 |
+| --- | --- | --- | --- | --- |
+| L0 本地 | 每 Ticket 一目录（git worktree） | 自己的日常任务（信任） | 目录边界 + 工具白名单 | pi filesystem 限定 cwd；命令黑名单（DSH prepare/blocked commands 思路） |
+| L1 本地 VM | **quicksand**（QEMU microVM，MIT） | 半信任：他人代跑、实验性命令、装包构建 | VM 级隔离；默认 `MOUNTS_ONLY`，可 `FULL`；9p 挂载 worktree；checkpoint/revert | **Python API**→`sandboxd` sidecar（uv 管理，JSON-RPC）：`create/exec(流式)/mount/snapshot/destroy`；预置镜像 `AgentSandbox`（python/uv/build-essential）；macOS Apple Silicon 用捆绑 QEMU；并发 VM 数受内存约束（512M~2G/台），内核侧再做一层 VM 池排队 |
+| L2 远端 | **Cloudflare**：Containers/Sandbox SDK + Dynamic Worker/Code Mode | 不受信代码、重构建、突发并发、面向公网的 webhook 端点 | Container=microVM 级 Linux；Dynamic Worker=V8 隔离+方法级能力注入（不继承绑定凭据，可 `globalOutbound:null` 断网） | Workers 上部署 `mastrapi-runner`：任务队列（R2 制品+D1 状态）；Code Mode 让模型写 JS 只调注入方法（如 `listPRs()`），token 不出宿主 Worker；产物回传走 R2；审计冷存也归档到 R2 |
+
+Worker 环境选择在 Assignment spec 里 `env: l0|l1|l2` + 资源声明（image/mem/net），Policy 校验上限（谁能用 L1/L2、每月 CF 预算）。Worker 会话本体（pi AgentSession）永远跑在 daemon 内；L1/L2 改变的是**工具执行落点**——给 pi 注入 `sandbox_exec/sandbox_files` 工具替代本地 bash/read/write，会话状态与计量不受影响。
+
+CF 侧成本/延迟注意：跨洋 RTT 使 L2 只适合批量/异步类操作；daemon 侧以"租约+轮询"对账，L2 任务默认只接 Report-ready 级回调。
+
+## 5. 托管仓库 + deepwiki 插件（R8，primitives 拼装的示范）
+
+### 5.1 repo-sync 扩展（cron + git）
+
+```
+schedule.cron("17 3 * * *", async () => {
+  for (const r of settings.managedRepos) {          // [{url, branch, watchPaths?}]
+    const m = await ctx.git.mirror(r.url);           // bare 镜像缓存，增量 fetch
+    const head = await ctx.git.head(m);
+    if (head !== store.get(`head:${r.url}`)) {
+      store.set(`head:${r.url}`, head);
+      ctx.bus.emit('repo.updated', { repo: r.url, head, prev });   // → wiki-gen 订阅
+    }
+  }
+});
+```
+
+凭据（deploy key/PAT）存内核 keystore，扩展只拿镜像路径。托管仓库清单本身也是机器级配置（审计）。
+
+### 5.2 wiki-gen 扩展（deepwiki 生成 = 拼出来的插件）
+
+两种后端，默认前者（自持、计量原生、可增量）：
+
+1. **内置生成器**：订阅 `repo.updated` → `worker.dispatch({ purpose:'wiki', env:'l1', mandate: 只读镜像+写 wiki 输出目录 })`。worker 流水线（本身就是 pi 会话，按步骤产物落盘）：
+   - 结构分析：文件树/依赖图/入口点抽取（程序化，零 token）；
+   - 模块摘要：按目录分批 → eval tier 模型逐批摘要（经 ModelGW，计入该 repo 的 `purpose=wiki` 账）；
+   - 页面合成：overview/架构/关键流程 mermaid + **codemap 行号导航**；
+   - 增量：以 `prev..head` diff 圈定受影响页面重生成（全量重建仅作季度任务）。
+   - 产物：`wiki/<repo>/<sha>/` markdown 集 + 元数据（页面↔源文件↔行号），写 DB 表 `wiki_pages`。
+2. **deepwiki-open 后端（可选）**：compose 起服务，把它的 provider base 指到 ModelGW（gw key=默认归属 `purpose=wiki`），保留其 UI；diff 检测仍由 repo-sync 驱动，调其 API 重建。注意：deepwiki-open 有历史 CVE 报告，只允许本机监听、不出网。
+
+### 5.3 项目快速查找
+
+- `search` 扩展建 sqlite-vec 索引：wiki_pages（摘要+正文分块）+ repo 元数据 + README；embedding 走 ModelGW `aux` tier（或本地 ollama 直连，记 `transport=local`）。
+- 暴露面：①面板搜索页；②MCP 工具 `search_repos/find_project`（任何 Worker 会话可直接"我们哪个项目做过 X"）；③Router 评估消息时可引用（"这个需求在 projA 有现成模块"）。
+- 该扩展链即 R6 的验收样例：**core 里不存在任何 deepwiki 专属代码**。
+
+## 6. 多 agent 代码协调：GitButler 虚拟分支（R9）
+
+现状核实：GitButler 已转型"Version control for your agents"（0.23.5，2026-11），有 **CLI 二进制** + Desktop，宣称对 agent 场景"60% faster、80% fewer tool calls"；开源仓库 gitbutlerapp/gitbutler。虚拟分支=同一工作目录内把改动集按分支归属拆分，依赖分支可堆叠。
+
+设计决策（重要，避免误用）：
+
+1. **并发执行仍用 worktree**：多 Worker 同时在同仓库写代码，物理隔离（每 Assignment 一 worktree，DSH 已验证）不可少——虚拟分支是**单工作目录**的逻辑机制，不能当并发隔离用。
+2. **GitButler 用在集成面**：
+   - 每个 Ticket 的 worktree 分支命名 `mastrapi/<ticket>/<slug>`；完成后由 **integrator worker**（或人）在主工作区用 gitbutler 把这些虚拟分支堆叠、互验（stack 依赖：B 基于 A 时先叠 A）、逐个出 PR/合并——解决"多 agent 产出如何有序落地"而不是"如何并行写"。
+   - Worker 侧也提供 `gb` CLI 工具（面板/Router 可指示"把这个改动挪到分支 X、拆分支"），符合用户"不同 agent 的代码用虚拟分支管理"的意图：逻辑归属由 GB 分支承载，物理并发由 worktree 承载。
+3. **实现形态**：`repofs` 封装 `but` CLI（`--json` 输出优先）；daemon 串行包裹同仓库操作，读面统一 `but status --json`。
+4. **已验证（M0）**：0.23.0+ 起 but 可在任意 git 仓库直接工作（无 setup、单分支时不碰 workspace ref）；无 TTY 全流程通过（§13）。残余风险仅多进程并发锁，由串行化消解。
+
+## 7. 会话版本管理：agit 主轴 + session-vault 兜底（R10）
+
+现状核实（2026-12-07 已验证）：AgentGit（Einsia/agent-git，Rust CLI `agit` + hub）= "每次 turn 一个 commit、每个会话一个分支"。**README 只宣传 Claude Code/Codex/agy/OpenCode/Cursor，但 CLI registered runtimes 实测含 pi（还有 OpenClaw/Hermes/WorkBuddy/gemini-cli/claude-desktop）**——`agit import <id> --from pi --link-only` 采纳成功；`agit setup` 可为 pi 目录开启自动捕获。完整版本需 hub 登录。
+
+设计：
+
+1. **session-vault（自持主干）**：内核把 pi 会话 JSONL（本就是 entries 树：id+parentId）镜像进一个 git 仓库：
+   - 布局：`sessions/<session-id>/` 每 checkpoint 一次 commit（消息树文件 + `meta.json`：ticket/user/channel/head-entry）；分支=会话线，fork=树分叉的分支导出；
+   - 触发：assignment 关键节点（report 提交、blocked、终态）+ `schedule.heartbeat` 兜底；git 历史本身即审计（谁在何时把会话推进到哪），与域事件表互相引用；
+   - 回放：`mastrapi replay <ticket>` 重建任意 checkpoint 的会话上下文（pi 原生支持从 JSONL 载入）。
+2. **agit 前置为主轴（M0 已验 pi 原生）**：`agit import <id> --from pi` 直接采纳；`agit setup`+`agit on` 给内核 Worker 目录开自动捕获（turn commit 进 `~/.agit/store`，本地自持）；`agit commit/push/share` 承担版本与分享，发布前跑 agit 自带密钥扫描。**session-vault 降级为可选项**：仅当需要完全脱离 hub 的 git 镜像审计时启用（heartbeat 定期把 JSONL 快照进 git，实现同 §1）。
+3. 姿态：R10 语义（可版本、可恢复、可分享）由 agit 直接供给且捕获数据先落本地 store，不依赖 magpie/第三方模型服务；hub 仅承担版本库与分享的云端角色，可后置登录。
+
+## 8. 面板（R3）
+
+单个 SvelteKit SPA + SSE（域事件流直推），桌面=Tauri 二期壳。Tab = core 固定 4 个 + 扩展注册（§2.2 `panel.tab`）：
+
+| Tab | 内容 | 数据源 |
+| --- | --- | --- |
+| Overview | 等我的（按人分）、健康（调度器/ModelGW/sidecar/CF）、24h 活动、Worker 负载、预算水位 | 域表+ledger |
+| Execution | stage 过滤看板；Ticket 详情=Trigger→Decision(理由)→Assignment 链、**stage 时间线瀑布**、token/成本小票、Replay 按钮（渲染 JSONL 树） | 域表+ledger+vault |
+| Usage | user×channel×model_class×日：token/成本/任务数/p50-p95；tier 命中率；预算进度；diff 对账表（若开 magpie 对账） | ledger 物化视图 |
+| Audit | Decisions 流（含 ignore 与"would accept"）、policy/settings 版本史、导出 CSV/JSON | 域事件+ledger |
+| └ 扩展 | search 页（§5.3）、wiki 浏览器（codemap 跳转）、repo-sync 状态 | 扩展 |
+
+开发调试另挂 Mastra Studio（可选，run 级 span），不进产品面板。
+
+## 9. 功能覆盖清单（能满足多少）
+
+| 需求 | 覆盖 | 由谁满足 | 缺口/条件 |
+| --- | --- | --- | --- |
+| R1 super-agent 四特征 | ✅ 完整 | Engine+Router/Worker+两级过滤+直通+投机执行+Watchdog（DSH 语义全移植） | 无 |
+| R2 pi 执行 | ✅ 完整 | pi SDK 内嵌；事件/usage 原生 | 锁版本 |
+| R3 流转/耗时可视化 | ✅ 完整 | 自建面板（任务级+聚合）；run 级借 Studio | 面板前端工作量 |
+| R4 token 统计/模型分类/人渠道归因 | ✅ 完整（**全自建**，裁定 A） | ModelGW ledger+tier+配额；magpie 仅传输，对账可选 | 断言：凡不经 ModelGW 的调用 = 计量盲区（须收口） |
+| R5 审计 | ✅ 完整 | 域事件+ledger+vault 三层，可回放 | 存储保留策略要执行 |
+| R6 extension 架构 | ✅ 完整 | capability SDK+manifest+权限+sidecar；deepwiki=拼装样例 | 第三方不受信扩展不在本期 |
+| R7 沙箱 | ✅ 大部分 | L0 worktree / L1 quicksand VM / L2 CF | L1 并发受内存限；L2 需 CF 账号、跨洋延迟→只走异步 |
+| R8 仓库定时更新+deepwiki+快速查找 | ✅ 完整 | repo-sync+wiki-gen+search（sqlite-vec） | wiki 质量需抽检期 |
+| R9 | 多 agent git 协调 | ✅ 完整 | worktree 并发 + `but` headless 虚拟分支集成堆叠（M0 已验 §13） | 残余：多 but 进程并发→daemon 串行 |
+| R10 | 会话版本管理 | ✅ 完整 | **agit 原生捕获 pi**（M0 已验）：turn commit/branch/fork/share；session-vault 作离线镜像可选 | 完整版本需 hub 登录（link-only 离线可用） |
+| R11 省 token 数字员工（裁定 C） | ✅ 设计齐（§12） | 本地小模型 tier+端点调度+工具面瘦身+缓存纪律+面板端 WebLLM | 本地模型质量下限；WebLLM 属 P2 |
+| 附：magpie 生态接入 | ✅ | MCP hub 反向、Library 同源 | magpie 常驻，有降级 |
+| 附：多人开放 | ⚠️ 机制全在 | Policy/admission/预算/隔离 | 注入防护行业难题，先小圈子 |
+
+结论（M0 后修订）：11+2 项目标 **12 项完整、1 项大部分**（多人开放，属运营问题非机制缺口），主体无 ⚠️。
+
+## 10. 里程碑
+
+| 阶段 | 内容 | 验收 |
+| --- | --- | --- |
+| M0 验证（1-2 天） | V-GB（gitbutler headless）、V-AGIT（agit import pi JSONL）、quicksand macOS VM+9p、pi×ModelGW 最小会话、本地小模型端点（llama.cpp/MLX）吞吐实测 | ✅ 已完成 2026-12-07：5/5 过，见 §13 |
+| M1 内核（1 周） | core 域表/状态机/Effects + kernel 会话池 + **ModelGW**（OpenAI 兼容+ledger+本地端点路由）+ CLI | 任务提交→report；token/耗时按 ticket 汇总 |
+| M2 扩展与原语（1 周） | sdk capability + cron/passes + repo-sync + L0 + 两级过滤（eval 走本地小模型） | 300 消息压测 ignore/accept；repo.updated 可见 |
+| M3 面板与计量（1 周） | 4 Tab+SSE+Usage 物化视图+预算 soft/hard+成本小票 | 三问 10 秒；ledger vs provider 账单误差 <5% |
+| M4 deepwiki 链（1 周） | wiki-gen + search 索引 + MCP 工具 + wiki Tab | "哪个项目做过 X"命中；增量只动受影响页 |
+| M5 沙箱与协作（1-2 周） | quicksand sidecar+sandbox_exec；CF runner（选配）；GitButler 集成流；session-vault/agit-bridge | L1 断网可跑、checkpoint 回滚；stack 出 PR |
+| M6 常驻运维 | launchd、备份、保留策略、Watchdog、magpie 降级演练 | 杀进程重启零丢单 |
+| M7 省 token 深化 | ModelQueue 优先级/抢占（§12.2）、闲置 compaction、面板 WebLLM+WebMCP（P2） | 单任务均价环比降；交互延迟不被后台侵蚀 |
+
+## 11. 风险清单（增补后）
+
+| 风险 | 等级 | 缓解 |
+| --- | --- | --- |
+| 计量旁路（调用不走 ModelGW） | 高 | 自检枚举 provider 配置；pi usage 对账报警；sidecar key 强制 |
+| 本地小模型质量下限（router/eval 误判） | 中 | 决策带 `model+tier_reason` 入审计；抽样复核；效果差则该 tier 升档，账上可见 |
+| GitButler 同仓库多进程并发锁 | 低 | headless 已验（§13）；repofs 由 daemon 串行包裹，读面统一 `but status --json` |
+| agit 完整版本依赖 hub（登录/外发） | 低 | `--link-only` 离线；`~/.agit/store` 本地自持；session-vault 镜像可选保留 |
+| quicksand VM 内存压力 | 低 | boot 11s→按需冷启动即可（64G 下 VM 数充裕）；重活推 L2 |
+| CF 成本与延迟 | 中 | L2 白名单+月预算；异步对账；L0/L1 可全替代 |
+| deepwiki-open CVE | 低 | 默认内置生成器；若用仅本机监听 |
+| magpie 单点 | 中 | ModelGW 兜底直连/本地端点；排队不丢 Trigger |
+| 进程内扩展越权 | 中 | capability lint+manifest 审计；本期只装一方 |
+| 多用户注入/越权 | 高 | Policy/Mandate/目录隔离；先小圈子 |
+| Mastra beta 漂移 | 低 | 已离关键路径 |
+
+## 12. 省 token 设计（R11）与 linger 参照
+
+linger（simplexai-labs，本地个人 agent + 自研 PolyStrata MoE 分层推理）与本项目定位不同：它省 token 靠"全本地免费算力"，我们靠"层级归零 + 调度 + 瘦身"。**不整体采用**（服务端 Go+PostgreSQL+River 全家桶、自研引擎都不引入），但其 harness 工程细节是同源问题的成熟答案，逐项借用如下；旁证：其 Computer Daemon 的 Runtime adapters 里就有 **Pi RPC**（与 Codex/Claude/Antigravity 并列），pi RPC 面稳定性再添一例。
+
+### 12.1 内置小模型端点（"免费 token 面"）
+
+ModelGW 增加 `transport=local`：llama.cpp / MLX / LM Studio / Ollama / PolyStrata 均暴露 localhost OpenAI 兼容 API。tier 默认映射改为 `router/eval/aux → 本地小模型（0 成本）`，worker 仍走远端强模型；ledger 照记 token/延迟（cost=0），Usage 页区分 local/remote 两条成本曲线。magpie 掉线时本地端点即兜底（§11）。
+
+### 12.2 ModelQueue：端点级优先级调度（借 linger model-scheduling）
+
+每端点一个队列（本地端点通常单槽，更要排队）：
+
+```
+优先级：审批/人工交互 > 聊天/Router 应答（routine 按时到点优先于长任务）
+        > 会话工作（直通 worker 跟进）> 任务/文档 > compaction > 后台（memory/wiki/embedding）
+```
+
+- 后台调用可被换出（yieldable、不记失败、稍后原 attempt 重排）；审批与人工交互永不打断——**交互延迟永不被 wiki 批量侵蚀**（M7 验收）。
+- 自适应并发（简化版）：本地端点先探单槽，静默后台探针波逐步上探（linger 的 1.3x/1.8x 水位+限速回退+失败退避 5min→30min 直接抄参数）；远端端点用固定档位即可。
+- 计量口径按"实际并发时段"计，长 prompt 不误判为端点繁忙（速度按每千新 prompt token 比较）。
+
+### 12.3 结构性省 token
+
+| 措施 | 来源 | 落点 |
+| --- | --- | --- |
+| 后台活（memory/wiki/embedding/摘要）一律 one-shot generate，不建常驻会话上下文 | linger background calls | wiki-gen/watchdog |
+| 闲置会话触发 pi compaction（最低优先级、有新工即取消） | linger compaction 档 | kernel |
+| **工具面瘦身：CLI 优于 MCP schema**——平台能力主要经 `mastrapi` CLI（分层 --help 按需学习、单一定义生成 help/--schema/权限清单），MCP 只留 submit/query/search 三个门面工具；省每轮注入的 schema token（linger teamhub 155 命令模式；GitButler 亦称 -80% tool calls） | linger CLI 层 | kernel/扩展 |
+| 写操作带 operation id，重试返回已存结果（不重复副作用，也省重试 token） | teamhub retries | Effects |
+| 事件先落库后发送、重连重放（= 我们的 Effects/Outbox，语义一致，互证） | linger event ledger | core |
+| Worker 工作区只读分区：`memory/`、`wiki/` 挂载只读（防误写+防上下文污染） | linger workspace | repofs 挂载 |
+| 缓存纪律：prompt 前缀稳定（tier 配置注入在尾部）、cache_hit 率进 Usage 页 | pi cache 语义 | kernel |
+| 每任务成本价签 `v_cost_per_ticket`；目标：eval/router≈0、worker 单档降、wiki 走夜间本地窗口 | — | panel |
+| Guardrail"先规则后 LLM 复核、低风险豁免"（与两级过滤同构，linger 再证一次） | linger Guardrail | Policy |
+
+### 12.4 控制页面内的 AI：WebLLM + WebMCP（P2）
+
+- **WebLLM（WebGPU）**：面板内置 1-3B 浏览器小模型，做纯只读页面级便利——"等我的"清单摘要、搜索本地重排、Ticket 初筛分类、自然语言→过滤器表达式。零服务器 token、零隐私外流；模型未下载/WebGPU 不可用时该功能整体隐藏，不降级到远端（保持"零成本"承诺纯净）。
+- **WebMCP**：面板把自身工具（列 Ticket、查 ledger、触发重试）以 WebMCP 约定注册，供浏览器系 agent（magpie 浏览器会话、chrome-devtools 类）直接调用；浏览器支持未落地前用 postMessage 小桥自实现同一约定（[INFERENCE] WebMCP 规范仍在演进）。
+- 边界：页面内模型**只读**；任何改域状态的动作仍走 Engine API——审计完整性不让步。
+
+### 12.5 明确不采
+
+PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式中心服务端（DSH 域模型已定）、LiveKit 语音栈（本期无语音需求）、"Another Me"多端房间模型（渠道层按 DSH Source 插件做）。
+
+---
+
+## 13. M0 验证结果（2026-12-07 实测；M3 Max/64G；magpie 0.1.5807 在跑）
+
+| 验证 | 结果 | 证据 |
+| --- | --- | --- |
+| V-GB gitbutler headless | ✅ 过 | `curl gitbutler.com/install.sh` 装 but 0.23.5；无 TTY 新仓库：`but status` / `but commit -b feat-1|feat-2`（自动切 `gitbutler/workspace` 并建两个 stack）/ `but status --json` 全通。附加发现：but 输出内建"AGENT ACTION REQUIRED"引导 + `but skill install` 注入 SKILL.md（对工具面瘦身/§12.3 有利） |
+| V-AGIT agit×pi | ✅ 好于预期 | `agit import --from` 报错回显 registered runtimes 含 **pi**（README/llms.txt 未宣传）；`agit import <pi-session-id> --from pi --link-only` 采纳成功；`agit status` 显示 runtime=pi 的本地采纳记录。完整版本（turn commit/push）需 hub 登录，link-only 离线可用 |
+| quicksand macOS VM | ✅ 过 | AlpineSandbox boot **11.1s**（捆绑 QEMU，无 Docker、无 root）；`execute` exit code 正确；**9p 挂载 host↔guest 双向读写通过**；alpine 镜像无 python（生产镜像用 AgentSandbox：python3.12/uv/build-essential） |
+| pi×OpenAI 兼容端点 | ✅ 过（双表面） | CLI：`pi -p --mode json` provider=magpie，3.1s 返回 PONG，事件含 usage（input 1441/output 28/reasoning 25），session JSONL 落盘 `agent-dir/sessions/<cwd-slug>/`；SDK：`ModelRuntime.create()+createAgentSession` in-process 1.8s "SDK-PONG" + usage。自定义端点经 `models.json`，`PI_CODING_AGENT_DIR` 可做项目级隔离（不污染 `~/.pi`） |
+| 本地小模型吞吐 | ✅ 过 | Qwen2.5-1.5B q4_k_m（986MB，M3 Max，llama.cpp 1.1.1 单槽）：短请求 TTFT 203ms；**eval 形态（~480 in-token 分类）总耗时 145ms、TTFT 138ms、decode 290 tok/s**；4 并发 wall 606ms=串行排队（证实单槽行为）。pi 直连该端点端到端通过（"LOCAL-AGENT-OK"），`transport=local` 集成面闭环 |
+
+### 13.1 设计影响
+
+- R9 升 ✅：`but` headless 可用，GitButler 从"虚拟分支集成层候选"转为确定件；残余风险=同仓库多 but 进程并发（daemon 串行包裹）。
+- R10 重排：**agit 前置为主轴**（原生捕获 pi 会话、`agit on` 目录级自动存、turn commit/branch/fork/share 语义即 §7 想要的），session-vault 降级为"不依赖 hub 的 git 镜像"可选项；`~/.agit/store` 本地在纸面审计前始终自持。
+- §12.3 CLI 优先再添一证：but 的 skill 注入模式可作为 mastrapi CLI 的 agent-facing 形态参照。
+- quicksand 11s boot 意味着 L1 可"按 Ticket 冷启动"而不必常驻 VM 池；VM 池退化为性能优化项。
+- §12 tier 成本模型实锤：router/eval/aux 走本地 1.5B 后单次决策 ~0.15s、0 token 成本，"两级过滤的模型评估"这一最频繁环节直接归零；4 并发实测证实 §12.2 单槽探测+优先级队列是必须而非可选。
+- M0 工件保留在 `.m0/`（pi-test 工程、bench、qs_test、模型文件），M1 直接复用。

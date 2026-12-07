@@ -1,0 +1,5 @@
+node_modules/
+.mastrapi/
+.m0/
+*.log
+.DS_Store

@@ -1,0 +1,254 @@
+#!/usr/bin/env node
+import { join, resolve } from "node:path";
+import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Engine, type TicketRow } from "@mastrapi/core";
+import { createGwServer, ensureGwConfig, type GwConfig } from "@mastrapi/modelgw";
+import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
+
+const stateDir = resolve(process.env.MASTRAPI_HOME ?? ".mastrapi");
+const gwPath = join(stateDir, "gw.json");
+const pidPath = join(stateDir, "daemon.pid");
+
+function readGwPort(): number {
+  if (!existsSync(gwPath)) return 3470;
+  const raw = JSON.parse(readFileSync(gwPath, "utf8")) as { port?: unknown };
+  return typeof raw.port === "number" ? raw.port : 3470;
+}
+
+function gwFilePort(): number | null {
+  return existsSync(gwPath) ? readGwPort() : null;
+}
+
+function workerPrompt(brief: string, ticketId: string): string {
+  return `You are a mastrapi worker for ticket ${ticketId}.
+
+Task:
+${brief}
+
+Complete the task autonomously in the current directory. When done, reply with a final report: what was done, which files changed, how you verified it.`;
+}
+
+function readReqBody(req: IncomingMessage): Promise<Buffer> {
+  const { promise, resolve: done, reject } = Promise.withResolvers<Buffer>();
+  const chunks: Buffer[] = [];
+  req.on("data", (c: Buffer) => chunks.push(c));
+  req.on("end", () => done(Buffer.concat(chunks)));
+  req.on("error", reject);
+  return promise;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+async function adminRouter(engine: Engine, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+  if (req.method === "POST" && url.pathname === "/v1/admin/submit") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const text = typeof raw.text === "string" ? raw.text : "";
+    if (!text) {
+      sendJson(res, 400, { error: "text required" });
+      return true;
+    }
+    const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+    const r = engine.submit({ text, user: str(raw.user), channel: str(raw.channel), alias: str(raw.alias) });
+    sendJson(res, 201, { ok: true, ...r });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/admin/tickets") {
+    const stage = url.searchParams.get("stage") ?? undefined;
+    sendJson(res, 200, { tickets: engine.listTickets(stage) });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/admin/ticket") {
+    sendJson(res, 200, engine.ticketShow(url.searchParams.get("id") ?? ""));
+    return true;
+  }
+  return false;
+}
+
+function fmtMs(ms: number | null): string {
+  return ms === null ? "-" : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+function printReport(ticket: TicketRow): void {
+  console.log(`\n=== report ${ticket.id} (${ticket.stage}) ===\n${ticket.report ?? ""}\n`);
+}
+
+async function cmdStart(): Promise<void> {
+  const engine = new Engine(stateDir);
+  let config: GwConfig = ensureGwConfig(gwPath);
+  const agentDir = materializeAgentDir(stateDir, config.port, Object.keys(config.aliases));
+  const supervisor = new Supervisor(engine, agentDir, Number(process.env.MASTRAPI_SLOTS ?? "4"));
+  const timeoutMs = Number(process.env.MASTRAPI_WORKER_TIMEOUT_S ?? "900") * 1000;
+
+  engine.onReport = printReport;
+  engine.on("launch_worker", async (p) => {
+    const assignment = engine.getAssignment(String(p.assignmentId));
+    if (!assignment) return;
+    const ticket = engine.getTicket(assignment.ticket_id);
+    if (!ticket) return;
+    await supervisor.launch({
+      assignmentId: assignment.id,
+      ticketId: ticket.id,
+      user: ticket.user,
+      channel: ticket.channel,
+      alias: ticket.model_alias,
+      prompt: workerPrompt(ticket.brief, ticket.id),
+      timeoutMs,
+    });
+  });
+
+  const recovered = engine.recoverOnBoot();
+  engine.startLoop();
+  const server = createGwServer({
+    config,
+    reload: () => {
+      config = ensureGwConfig(gwPath);
+      return config;
+    },
+    recordLedger: (rec) => engine.recordLedger(rec),
+    admin: (req, res, url) => adminRouter(engine, req, res, url),
+  });
+  await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
+  writeFileSync(pidPath, String(process.pid));
+  console.log(`mastrapi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
+
+  const shutdown = (): void => {
+    engine.stopLoop();
+    server.close();
+    rmSync(pidPath, { force: true });
+    engine.db.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+async function cmdSubmit(text: string, flags: Record<string, string>): Promise<void> {
+  const port = gwFilePort() ?? readGwPort();
+  const res = await fetch(`http://127.0.0.1:${port}/v1/admin/submit`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias }),
+  });
+  const body = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    console.error("submit failed:", JSON.stringify(body));
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`ticket ${String(body.ticketId)} (assignment ${String(body.assignmentId)})`);
+}
+
+function cmdLs(stage?: string): void {
+  const engine = new Engine(stateDir);
+  for (const t of engine.listTickets(stage)) {
+    console.log(`${t.id}  ${t.stage.padEnd(7)} ${t.model_alias.padEnd(7)} ${t.user.padEnd(10)} ${t.created_ts.slice(11, 19)}  ${t.title}`);
+  }
+  engine.db.close();
+}
+
+function cmdShow(id: string): void {
+  const engine = new Engine(stateDir);
+  const v = engine.ticketShow(id);
+  if (!v.ticket) {
+    console.error(`no ticket ${id}`);
+    process.exitCode = 1;
+    return;
+  }
+  const t = v.ticket;
+  console.log(`ticket   ${t.id}`);
+  console.log(`title    ${t.title}`);
+  console.log(`stage    ${t.stage}   alias ${t.model_alias}   user ${t.user}@${t.channel}`);
+  console.log("timeline");
+  let prev: number | undefined;
+  for (const s of v.timeline) {
+    const ts = Date.parse(s.ts);
+    console.log(`  ${s.ts.slice(11, 23)}  ${s.stage.padEnd(7)} ${prev === undefined ? "" : `+${fmtMs(ts - prev)}`}${s.note ? `  (${s.note})` : ""}`);
+    prev = ts;
+  }
+  for (const a of v.assignments) {
+    console.log(`assign   ${a.id} ${a.status}  in=${a.tokens_in} out=${a.tokens_out}${a.error ? `  err=${a.error}` : ""}`);
+    if (a.session_dir) console.log(`         session: ${a.session_dir}`);
+  }
+  console.log(`ledger   calls=${v.usage.calls} in=${v.usage.tokens_in} out=${v.usage.tokens_out} cache=${v.usage.cache_read} cost=${v.usage.cost.toFixed(4)}`);
+  if (t.report) {
+    console.log("--- report ---");
+    console.log(t.report);
+  }
+  engine.db.close();
+}
+
+function cmdUsage(): void {
+  const engine = new Engine(stateDir);
+  console.log("user × channel × purpose × class × transport");
+  for (const r of engine.usageSummary()) {
+    console.log(`  ${r.user.padEnd(10)} ${r.channel.padEnd(6)} ${r.purpose.padEnd(8)} ${String(r.model_class).padEnd(5)} ${r.transport.padEnd(8)} calls=${String(r.calls).padStart(3)} in=${String(r.tokens_in).padStart(7)} out=${String(r.tokens_out).padStart(5)} cost=${r.cost.toFixed(4)}`);
+  }
+  console.log("stage durations (last tickets)");
+  for (const d of engine.stageDurations().slice(-14)) {
+    console.log(`  ${d.ticket_id}  ${d.stage.padEnd(7)} +${fmtMs(d.ms)}`);
+  }
+  engine.db.close();
+}
+
+function cmdStop(): void {
+  if (!existsSync(pidPath)) {
+    console.error("no daemon.pid");
+    process.exitCode = 1;
+    return;
+  }
+  process.kill(Number(readFileSync(pidPath, "utf8")), "SIGTERM");
+  console.log("stop signalled");
+}
+
+const [, , cmd, ...rest] = process.argv;
+const flags: Record<string, string> = {};
+const positional: string[] = [];
+for (let i = 0; i < rest.length; i++) {
+  const arg = rest[i];
+  if (arg.startsWith("--")) {
+    const key = arg.slice(2);
+    const value = rest[i + 1];
+    if (value !== undefined && !value.startsWith("--")) {
+      flags[key] = value;
+      i++;
+    } else {
+      flags[key] = "true";
+    }
+  } else {
+    positional.push(arg);
+  }
+}
+
+switch (cmd) {
+  case "start":
+    await cmdStart();
+    break;
+  case "stop":
+    cmdStop();
+    break;
+  case "submit":
+    await cmdSubmit(positional.join(" "), flags);
+    break;
+  case "ls":
+    cmdLs(flags.stage);
+    break;
+  case "show":
+    cmdShow(positional[0] ?? "");
+    break;
+  case "usage":
+    cmdUsage();
+    break;
+  default:
+    console.log("usage: mastrapi <start|stop|submit <text>|ls [--stage]|show <id>|usage>");
+    process.exitCode = cmd ? 1 : 0;
+}

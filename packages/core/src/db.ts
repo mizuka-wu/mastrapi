@@ -1,0 +1,57 @@
+import { DatabaseSync } from "node:sqlite";
+
+export function openDb(file: string): DatabaseSync {
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
+  migrate(db);
+  return db;
+}
+
+export function migrate(db: DatabaseSync): void {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS trigger_msg (
+    id TEXT PRIMARY KEY, ts TEXT NOT NULL, source TEXT NOT NULL,
+    channel TEXT, sender TEXT, text TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS ticket (
+    id TEXT PRIMARY KEY, created_ts TEXT NOT NULL, updated_ts TEXT NOT NULL,
+    stage TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
+    user TEXT NOT NULL, channel TEXT NOT NULL, origin_trigger TEXT,
+    model_alias TEXT NOT NULL DEFAULT 'worker', env_tier TEXT NOT NULL DEFAULT 'l0',
+    report TEXT, report_ts TEXT
+  );
+  CREATE TABLE IF NOT EXISTS assignment (
+    id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES ticket(id),
+    created_ts TEXT NOT NULL, started_ts TEXT, ended_ts TEXT,
+    status TEXT NOT NULL, cwd TEXT, session_dir TEXT, pid INTEGER,
+    result TEXT, error TEXT,
+    tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+    cost REAL NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS stage_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id TEXT NOT NULL,
+    stage TEXT NOT NULL, ts TEXT NOT NULL, note TEXT
+  );
+  CREATE TABLE IF NOT EXISTS effects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+    payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0, next_ts TEXT NOT NULL, last_error TEXT
+  );
+  CREATE TABLE IF NOT EXISTS domain_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+    type TEXT NOT NULL, subject TEXT, data TEXT
+  );
+  CREATE TABLE IF NOT EXISTS usage_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, gw_request_id TEXT NOT NULL, ts TEXT NOT NULL,
+    user TEXT, channel TEXT, purpose TEXT, ticket TEXT, assignment TEXT,
+    provider TEXT, model_id TEXT, model_class TEXT,
+    tokens_in INTEGER, tokens_out INTEGER, cache_read INTEGER, reasoning INTEGER,
+    transport TEXT, status TEXT, latency_ms INTEGER, http_status INTEGER,
+    cost REAL NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_assign_ticket ON assignment(ticket_id);
+  CREATE INDEX IF NOT EXISTS idx_ledger_ticket ON usage_ledger(ticket);
+  CREATE INDEX IF NOT EXISTS idx_ledger_user_day ON usage_ledger(user, ts);
+  CREATE INDEX IF NOT EXISTS idx_effects_due ON effects(status, next_ts);
+  `);
+}

@@ -1,0 +1,57 @@
+# mastrapi
+
+个人数字员工 / super-agent 底座：**pi**（worker 执行内核）+ **Mastra**（编排层，规划中）+ 自建 **ModelGW**（token 计量与路由），参考 DeepSeek Harness 的 Super-agent 双层架构（Router/Worker + 事件驱动 + Effects 持久副作用 + 看门狗）。
+
+目标：省 token 的多渠道任务代理，全程可审计——谁（user）、从哪（channel）、干了什么（ticket/session 树）、花了多少（token 台账）、耗时多久（stage 时间线）。
+
+## 架构（M1 已实现部分）
+
+```
+submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
+   ticket: open→queued→working→ready/failed→ended
+   Effects 表：崩溃后副作用恰好一次重放
+        │ launch_worker
+        ▼
+   Supervisor ── pi RPC 子进程（每 assignment 一个：独立 cwd + session 目录 + 归因 env）
+        │                         │
+        │                         ▼
+        │                  ModelGW :3470 /v1/chat/completions
+        │                  alias 路由(worker/report/scout/local…)
+        │                  X-Mastrap-Attribution → usage_ledger 每行落库
+        ▼                  （provider/model/class/transport/tokens/latency）
+   domain_events + stage_history（审计与耗时回放）
+```
+
+- `packages/core`：Engine、域表（trigger/ticket/assignment/stage_history/effects/usage_ledger/domain_events），`node:sqlite`
+- `packages/modelgw`：OpenAI 兼容网关，alias→上游路由，流式 usage 抽取，计量唯一收口
+- `packages/kernel`：pi 子进程池（slot 并发、超时、归因注入、agentdir 物化）
+- `packages/cli`：`mastrapi start|submit|ls|show|usage`
+
+设计细节见 [docs/DESIGN.md](docs/DESIGN.md)，调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
+
+## 快速开始
+
+要求：Node ≥ 23.6（用 `node:sqlite` 与原生 TS 运行），pnpm。
+
+```bash
+pnpm install
+mkdir -p .mastrapi && cp docs/gw.example.json .mastrapi/gw.json   # 按需改成你的上游
+node packages/cli/src/main.ts start        # daemon：网关 :3470 + Engine + Supervisor
+# 另开终端
+node packages/cli/src/main.ts submit "写一个带类型注解的 LRU 缓存并自测" --user me --channel cli --alias worker
+node packages/cli/src/main.ts ls
+node packages/cli/src/main.ts show tkt_xxx   # stage 时间线 + 逐段耗时 + token 汇总 + 报告
+node packages/cli/src/main.ts usage          # user×channel×purpose×class×transport 台账
+```
+
+上游模型别名在 `gw.json` 配置（示例默认指向 magpie 本地网关 `127.0.0.1:3425/v1`；本地 ollama/LM Studio 用 `transport:"local"` 别名，计量记 `cost=0`）。
+
+## 状态
+
+- [x] **M1** 无界面核心环：submit→worker→report、token 台账、stage 耗时、崩溃恢复（重放恰好一次）、并发 slot、长任务超时
+- [ ] **M2** pi 会话续跑（resume）、进程组回收、SSE 事件流 + 控制页（任务流转/耗时可视化）、定价表
+- [ ] **M3** Router 对话层、Mastra 编排、quicksand 沙箱、Cloudflare Workers 远程执行、GitButler 虚拟分支、agent-git 会话归档、cron 插件（deepwiki 自动生成等）、extension 装载体系
+
+## License
+
+未定（个人项目）。
