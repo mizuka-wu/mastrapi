@@ -38,5 +38,7 @@ jobs:
           curl -sf http://127.0.0.1:3470/v1/models
           curl -sf http://127.0.0.1:3470/panel/state
           curl -sf http://127.0.0.1:3470/panel -o /dev/null
-          curl -sf -X POST http://127.0.0.1:3470/v1/admin/submit -H 'content-type: application/json' -d '{}'
-          echo; echo SMOKE-OK
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3470/v1/admin/submit -H 'content-type: application/json' -d '{}')
+          test "$code" = "400" || { echo "bad body expected 400 got $code"; exit 1; }
+          curl -sf http://127.0.0.1:3470/admin/health > /dev/null   # daemon survived bad input
+          echo SMOKE-OK
