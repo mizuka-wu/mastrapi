@@ -55,7 +55,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 
 - [x] **M1** 无界面核心环：submit→worker→report、token 台账、stage 耗时、崩溃恢复（重放恰好一次）、并发 slot、长任务超时
 - [x] **M2a** 控制页 `/panel`（任务流转/逐段耗时/token/SSE 实时）、ModelGW 换装 Vercel AI SDK 多 provider、GitHub Actions CI（typecheck + 无网上游 smoke）
-- [ ] **M2b** pi 会话续跑（resume）、进程组回收、定价表
+- [x] **M2b** pi 会话续跑（崩溃后 `--session` 恢复原会话树继续干，非裸重放）、daemon 退出回收全部 pi 子进程、定价表（`cost_per_1k_in/out` → ledger 实测 cost 精确对账）
 - [ ] **M3** Router 对话层、Mastra 编排、quicksand 沙箱、Cloudflare Workers 远程执行、GitButler 虚拟分支、agent-git 会话归档、cron 插件（deepwiki 自动生成等）、extension 装载体系
 
 ## License

@@ -2,9 +2,40 @@
   "port": 3470,
   "default_alias": "worker",
   "aliases": {
-    "worker": { "provider": "openai-compatible", "base": "http://127.0.0.1:3425/v1", "key": "any-string", "model": "auto/deepseek-flash", "class": "l", "transport": "gateway" },
-    "report": { "provider": "openai-compatible", "base": "http://127.0.0.1:3425/v1", "key": "any-string", "model": "auto/deepseek-flash", "class": "l", "transport": "gateway" },
-    "scout": { "base": "http://127.0.0.1:3425/v1", "key": "any-string", "model": "auto/lfm-3-1.7b:free", "class": "m", "transport": "gateway" },
-    "local": { "provider": "openai-compatible", "base": "http://127.0.0.1:11434/v1", "key": "ollama", "model": "qwen3-coder-next:latest", "class": "s", "transport": "local" }
+    "worker": {
+      "provider": "openai-compatible",
+      "base": "http://127.0.0.1:3425/v1",
+      "key": "any-string",
+      "model": "auto/deepseek-flash",
+      "class": "l",
+      "transport": "gateway",
+      "cost_per_1k_in": 0.00014,
+      "cost_per_1k_out": 0.00028
+    },
+    "report": {
+      "provider": "openai-compatible",
+      "base": "http://127.0.0.1:3425/v1",
+      "key": "any-string",
+      "model": "auto/deepseek-flash",
+      "class": "l",
+      "transport": "gateway",
+      "cost_per_1k_in": 0.00014,
+      "cost_per_1k_out": 0.00028
+    },
+    "scout": {
+      "base": "http://127.0.0.1:3425/v1",
+      "key": "any-string",
+      "model": "auto/lfm-3-1.7b:free",
+      "class": "m",
+      "transport": "gateway"
+    },
+    "local": {
+      "provider": "openai-compatible",
+      "base": "http://127.0.0.1:11434/v1",
+      "key": "ollama",
+      "model": "qwen3-coder-next:latest",
+      "class": "s",
+      "transport": "local"
+    }
   }
 }

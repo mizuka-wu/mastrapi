@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { BusyError, type Engine } from "@mastrapi/core";
@@ -14,6 +14,19 @@ function processEnvTyped(): Record<string, string> {
   return Object.fromEntries(
     Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
   );
+}
+
+/** Newest pi session jsonl in the dir, i.e. the session a crashed worker left behind. */
+function latestSession(sessionDir: string): string | undefined {
+  if (!existsSync(sessionDir)) return undefined;
+  let best: { path: string; mtime: number } | undefined;
+  for (const name of readdirSync(sessionDir)) {
+    if (!name.endsWith(".jsonl")) continue;
+    const path = join(sessionDir, name);
+    const mtime = statSync(path).mtimeMs;
+    if (!best || mtime > best.mtime) best = { path, mtime };
+  }
+  return best?.path;
 }
 
 export interface WorkerSpec {
@@ -34,7 +47,7 @@ export class Supervisor {
   private engine: Engine;
   private agentDir: string;
   private maxSlots: number;
-  private running = new Set<string>();
+  private running = new Map<string, RpcClient>();
 
   constructor(engine: Engine, agentDir: string, maxSlots = 4) {
     this.engine = engine;
@@ -46,14 +59,29 @@ export class Supervisor {
     return this.running.size;
   }
 
+  /** Stop every live pi child (kills its process tree) so no orphans outlive the daemon. */
+  async shutdown(): Promise<void> {
+    await Promise.all(
+      [...this.running.values()].map(async (client) => {
+        await client.stop().catch(() => undefined);
+      }),
+    );
+  }
+
   async launch(spec: WorkerSpec): Promise<void> {
     if (this.running.size >= this.maxSlots) {
       throw new BusyError(`worker slots full (${this.maxSlots})`);
     }
-    this.running.add(spec.assignmentId);
     const cwd = join(this.engine.workersDir, spec.ticketId);
     const sessionDir = join(cwd, "session");
     mkdirSync(cwd, { recursive: true });
+    const resumeFrom = latestSession(sessionDir);
+    if (resumeFrom) {
+      this.engine.emit("assignment.resuming", `assignment:${spec.assignmentId}`, { session: resumeFrom });
+    }
+    const prompt = resumeFrom
+      ? `上一进程在执行本任务时中断。会话已恢复，请先快速检查当前进度（如已产出/已验证的部分），然后从中断处继续完成任务，不要重复已完成的工作，最终给出完整报告。原始任务：\n\n${spec.prompt}`
+      : spec.prompt;
     const attribution = JSON.stringify({
       user: spec.user,
       channel: spec.channel,
@@ -67,9 +95,10 @@ export class Supervisor {
       cwd,
       provider: "mastrapi",
       model: spec.alias,
-      args: ["--session-dir", sessionDir],
+      args: resumeFrom ? ["--session-dir", sessionDir, "--session", resumeFrom] : ["--session-dir", sessionDir],
       env: { ...processEnvTyped(), PI_CODING_AGENT_DIR: this.agentDir, MASTRAPI_ATTR: attribution },
     });
+    this.running.set(spec.assignmentId, client);
 
     let tokensIn = 0;
     let tokensOut = 0;
@@ -102,7 +131,7 @@ export class Supervisor {
         () => reject(new Error(`worker timeout after ${Math.round(spec.timeoutMs / 1000)}s`)),
         spec.timeoutMs,
       );
-      client.promptAndWait(spec.prompt, undefined, spec.timeoutMs).then(() => resolve(), reject);
+      client.promptAndWait(prompt, undefined, spec.timeoutMs).then(() => resolve(), reject);
       try {
         await promise;
         if (agentError) {

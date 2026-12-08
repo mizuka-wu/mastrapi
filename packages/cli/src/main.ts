@@ -124,11 +124,13 @@ async function cmdStart(): Promise<void> {
   console.log(`mastrapi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
 
   const shutdown = (): void => {
-    engine.stopLoop();
-    server.close();
-    rmSync(pidPath, { force: true });
-    engine.db.close();
-    process.exit(0);
+    void supervisor.shutdown().finally(() => {
+      engine.stopLoop();
+      server.close();
+      rmSync(pidPath, { force: true });
+      engine.db.close();
+      process.exit(0);
+    });
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
