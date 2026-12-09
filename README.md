@@ -33,6 +33,7 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 - `packages/modelgw`：OpenAI 兼容网关，内部走 **Vercel AI SDK**（`ai` + `@ai-sdk/openai-compatible` / `@ai-sdk/anthropic`）。alias→provider 注册表，wire↔SDK 双向转换（含 tools/tool_calls/流式 usage），计量唯一收口。上游是谁无所谓——magpie 只是众多 provider 之一
 - `packages/kernel`：pi 子进程池（slot 并发、超时、归因注入、agentdir 物化）
 - `packages/router`：Router 对话层（**Mastra Agent** + tools 分派 Engine；会话历史存 `router_message` 表；`@mastra/core` posthog 遥测默认关闭）
+- `packages/ext`：extension 装载体系（`extensions.json` 注册表 + 运行时动态装载；插件只拿窄接口 `ExtApi`——`submit` 派单/`every` 崩溃安全 cron/`log`；`extensions/deepwiki.ts` 为 cron+git 自拼装示例：定期 clone/pull → worker 生成中文 wiki）
 - `packages/channel`：IM 渠道层（飞书 **WebSocket 长连接**适配器——无需公网回调地址；console 渠道供验证；ticket 渠道形如 `feishu:<chat_id>`，完成报告经 `im_notify` 恰好一次回推原会话）
 - `packages/cli`：`mastrapi start|stop|submit|chat|ls|show|usage`
 - `packages/webview`：`/panel` 控制页（自包含单页 + SSE 事件流，零外部资源）
@@ -64,7 +65,8 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **M2b** pi 会话续跑（崩溃后 `--session` 恢复原会话树继续干，非裸重放）、daemon 退出回收全部 pi 子进程、定价表（`cost_per_1k_in/out` → ledger 实测 cost 精确对账）
 - [x] **M3b 渠道层**：`cp docs/channels.example.json .mastrapi/channels.json` 填飞书 `app_id/app_secret` 即接入（应用后台需把事件订阅切到"长连接"、订阅 `im.message.receive_v1`、开 `im:message` 读写权限）；入站消息→Router 对话→回复到原会话；后台任务完成自动回推；用量按 `feishu:<chat_id>` 会话粒度入账
 - [x] **M3a** Router 对话层：`POST /v1/chat` + `mastrapi chat` + panel 聊天框；Mastra Agent（`@mastra/core`）挂 `submit_task`/`task_status` 工具分派 Engine（只分派不执行）；Router 自身模型调用走自家网关（`purpose=router` 入台账）；会话历史 `router_message` 表可审计
-- [ ] **M3b+** Telegram 等更多渠道、quicksand 沙箱、Cloudflare Workers 远程执行、GitButler 虚拟分支、agent-git 会话归档、cron 插件（deepwiki 自动生成等）、extension 装载体系
+- [x] **M3c extension 体系**：`cp docs/extensions.example.json .mastrapi/extensions.json` 启用即用；插件 = default-export `setup(api,config)`，窄接口 `ExtApi`（`submit`/`every`/`log`/`stateDir`）；cron 下次触发时刻持久化在 `ext_cron` 表——重启不重复触发、逾期补跑一次；内置 `extensions/deepwiki.ts`（clone/pull + wiki 生成派单，渠道 `cron:deepwiki` 审计）
+- [ ] **M3c+** Telegram 等更多渠道、quicksand 沙箱、Cloudflare Workers 远程执行、GitButler 虚拟分支、agent-git 会话归档、插件市场/依赖注入
 
 ## License
 

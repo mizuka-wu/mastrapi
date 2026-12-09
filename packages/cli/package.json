@@ -6,6 +6,7 @@
   "dependencies": {
     "@mastrapi/core": "workspace:*",
     "@mastrapi/channel": "workspace:*",
+    "@mastrapi/ext": "workspace:*",
     "@mastrapi/modelgw": "workspace:*",
     "@mastrapi/kernel": "workspace:*",
     "@mastrapi/router": "workspace:*",

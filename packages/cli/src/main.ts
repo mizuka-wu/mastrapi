@@ -8,6 +8,7 @@ import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
 import { mountPanel } from "@mastrapi/webview";
 import { Router } from "@mastrapi/router";
 import { ChannelManager } from "@mastrapi/channel";
+import { ExtensionHost } from "@mastrapi/ext";
 
 const stateDir = resolve(process.env.MASTRAPI_HOME ?? ".mastrapi");
 const gwPath = join(stateDir, "gw.json");
@@ -125,6 +126,7 @@ async function cmdStart(): Promise<void> {
     : undefined;
   const timeoutMs = Number(process.env.MASTRAPI_WORKER_TIMEOUT_S ?? "900") * 1000;
   const channels = ChannelManager.fromConfig({ stateDir, baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db });
+  const extHost = ExtensionHost.fromConfig({ stateDir, engine });
 
   engine.onReport = (t) => {
     printReport(t);
@@ -161,8 +163,10 @@ async function cmdStart(): Promise<void> {
   writeFileSync(pidPath, String(process.pid));
   console.log(`mastrapi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
   if (channels) void channels.start();
+  if (extHost) void extHost.start();
 
   const shutdown = (): void => {
+    extHost?.stop();
     channels?.stop();
     void supervisor.shutdown().finally(() => {
       engine.stopLoop();

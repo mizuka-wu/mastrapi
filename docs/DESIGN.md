@@ -404,3 +404,13 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **飞书选型**:WebSocket 长连接(`@larksuiteoapi/node-sdk` WSClient)——家庭/内网 daemon 无公网回调地址即可收事件;回复优先 `im.message.reply` 挂回原消息,无上下文时退化为 `im.message.create(chat_id)`。open_id→用户名映射表放渠道配置,审计用户名与 IM 账号解耦。
 - **回推恰好一次**:`deliver_report` effect 触发 `notify()` → `im_notify(ticket_id PRIMARY KEY)` INSERT OR IGNORE 先占位再发送;发送失败删占位,后续事件可重试。崩溃重放 report 时占位仍在,不会重复轰炸 IM。
 - **边界**:入站仅 text 消息、只认 sender_type=user、剥 @ 提及;富文本/图片留待扩展。`channels.json` 缺失或全禁用 → daemon 无渠道运行(CI 即此路径)。
+
+---
+
+## 16. M3c extension 装载体系（2026-12-10 落地）
+
+- **哲学**（同 DSH）:系统能力=可组合积木,cron/git/派单都是内核原语,插件自己拼装——`extensions/deepwiki.ts` 没有任何"deepwiki 内核",它就是 `api.every` + `git clone` + `api.submit` 的 60 行组合。
+- **装载**:`<stateDir>/extensions.json` 注册表 → daemon 启动逐个 `import()`(运行时选择路径,静态导入不可能),default export `setup(api,config)`。加载失败只 log,不拖垮 daemon。
+- **窄接口**:`ExtApi = { submit, every, log, stateDir }`。插件拿不到引擎内部句柄——所有副作用都必须过 Engine 正门(台账/stage/审计天然全覆盖),这是"数字员工也要打卡"的强制点。
+- **崩溃安全 cron**:`ext_cron(name PK, next_ts)` 每次触发后写下次时刻;重启读回,未到期不触发(不重复),逾期补跑一次。timer 超 24.8d 分链重挂。job 抛错记录后照常排下次,不热循环。
+- **归属**:插件派单默认 `user=cron, channel=cron:<插件名>`——cron 消耗/任务在 panel 与 IM 渠道同一套归属体系里,无需特判。
