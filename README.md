@@ -2,13 +2,16 @@
 
 [![ci](https://github.com/mizuka-wu/mastrapi/actions/workflows/ci.yml/badge.svg)](https://github.com/mizuka-wu/mastrapi/actions/workflows/ci.yml)
 
-个人数字员工 / super-agent 底座：**pi**（worker 执行内核）+ **Mastra**（编排层，规划中）+ 自建 **ModelGW**（token 计量与路由），参考 DeepSeek Harness 的 Super-agent 双层架构（Router/Worker + 事件驱动 + Effects 持久副作用 + 看门狗）。
+个人数字员工 / super-agent 底座：**pi**（worker 执行内核）+ **Mastra**（Router 对话层，M3a）+ 自建 **ModelGW**（token 计量与路由），参考 DeepSeek Harness 的 Super-agent 双层架构（Router/Worker + 事件驱动 + Effects 持久副作用 + 看门狗）。
 
 目标：省 token 的多渠道任务代理，全程可审计——谁（user）、从哪（channel）、干了什么（ticket/session 树）、花了多少（token 台账）、耗时多久（stage 时间线）。
 
 ## 架构（M1 已实现部分）
 
 ```
+chat(CLI/panel/IM…) ─► Router(Mastra Agent，模型也走自家网关 purpose=router)
+   tools: submit_task / task_status —— 只分派，不执行
+        │
 submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
    ticket: open→queued→working→ready/failed→ended
    Effects 表：崩溃后副作用恰好一次重放
@@ -29,7 +32,8 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 - `packages/core`：Engine、域表（trigger/ticket/assignment/stage_history/effects/usage_ledger/domain_events），`node:sqlite`
 - `packages/modelgw`：OpenAI 兼容网关，内部走 **Vercel AI SDK**（`ai` + `@ai-sdk/openai-compatible` / `@ai-sdk/anthropic`）。alias→provider 注册表，wire↔SDK 双向转换（含 tools/tool_calls/流式 usage），计量唯一收口。上游是谁无所谓——magpie 只是众多 provider 之一
 - `packages/kernel`：pi 子进程池（slot 并发、超时、归因注入、agentdir 物化）
-- `packages/cli`：`mastrapi start|submit|ls|show|usage`
+- `packages/router`：Router 对话层（**Mastra Agent** + tools 分派 Engine；会话历史存 `router_message` 表；`@mastra/core` posthog 遥测默认关闭）
+- `packages/cli`：`mastrapi start|stop|submit|chat|ls|show|usage`
 - `packages/webview`：`/panel` 控制页（自包含单页 + SSE 事件流，零外部资源）
 
 设计细节见 [docs/DESIGN.md](docs/DESIGN.md)，调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
@@ -43,6 +47,7 @@ pnpm install
 mkdir -p .mastrapi && cp docs/gw.example.json .mastrapi/gw.json   # 按需改成你的上游
 node packages/cli/src/main.ts start        # daemon：网关 :3470 + Engine + Supervisor
 # 另开终端
+node packages/cli/src/main.ts chat "帮我写一个带类型注解的 LRU 缓存，要有测试" --session s1   # Router 对话→自动分派任务
 node packages/cli/src/main.ts submit "写一个带类型注解的 LRU 缓存并自测" --user me --channel cli --alias worker
 node packages/cli/src/main.ts ls
 node packages/cli/src/main.ts show tkt_xxx   # stage 时间线 + 逐段耗时 + token 汇总 + 报告
@@ -56,7 +61,8 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **M1** 无界面核心环：submit→worker→report、token 台账、stage 耗时、崩溃恢复（重放恰好一次）、并发 slot、长任务超时
 - [x] **M2a** 控制页 `/panel`（任务流转/逐段耗时/token/SSE 实时）、ModelGW 换装 Vercel AI SDK 多 provider、GitHub Actions CI（typecheck + 无网上游 smoke）
 - [x] **M2b** pi 会话续跑（崩溃后 `--session` 恢复原会话树继续干，非裸重放）、daemon 退出回收全部 pi 子进程、定价表（`cost_per_1k_in/out` → ledger 实测 cost 精确对账）
-- [ ] **M3** Router 对话层、Mastra 编排、quicksand 沙箱、Cloudflare Workers 远程执行、GitButler 虚拟分支、agent-git 会话归档、cron 插件（deepwiki 自动生成等）、extension 装载体系
+- [x] **M3a** Router 对话层：`POST /v1/chat` + `mastrapi chat` + panel 聊天框；Mastra Agent（`@mastra/core`）挂 `submit_task`/`task_status` 工具分派 Engine（只分派不执行）；Router 自身模型调用走自家网关（`purpose=router` 入台账）；会话历史 `router_message` 表可审计
+- [ ] **M3b+** IM 渠道适配（飞书/Telegram）、quicksand 沙箱、Cloudflare Workers 远程执行、GitButler 虚拟分支、agent-git 会话归档、cron 插件（deepwiki 自动生成等）、extension 装载体系
 
 ## License
 

@@ -30,7 +30,15 @@ tr.trow:hover { background: #161c25; cursor: pointer; }
 .num { text-align: right; }
 aside { border-left: 1px solid #232b36; padding-left: 14px; }
 aside h2, section h2 { font-size: 13px; color: #8ab4ff; margin: 0 0 8px; font-weight: 500; }
-#events { height: calc(100vh - 120px); overflow-y: auto; font-size: 12px; }
+#events { height: calc(100vh - 430px); min-height: 160px; overflow-y: auto; font-size: 12px; }
+#chatlog { max-height: 200px; overflow-y: auto; font-size: 12px; margin-bottom: 8px; }
+#chatlog div { padding: 3px 6px; margin: 3px 0; border-radius: 6px; word-break: break-all; white-space: pre-wrap; }
+#chatlog .u { background: #1a2433; }
+#chatlog .a { background: #151b24; border: 1px solid #232b36; }
+#chatlog .e { color: #ff7b72; }
+#chatform { display: flex; gap: 6px; }
+#chatin { flex: 1; min-width: 0; background: #151b24; border: 1px solid #232b36; color: #d7dee8; border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 12px; }
+#chatform button { background: #16222f; color: #8ab4ff; border: 1px solid #24466b; border-radius: 6px; padding: 6px 10px; font: inherit; font-size: 12px; cursor: pointer; }
 #events div { padding: 2px 0; border-bottom: 1px solid #161c22; word-break: break-all; }
 #events .t { color: #4f5b6a; }
 #events .k { color: #8ab4ff; }
@@ -57,7 +65,10 @@ a { color: #8ab4ff; }
     </tr></thead><tbody></tbody></table>
   </section>
   <aside>
-    <h2>事件流 <span id="live" class="dim">(SSE)</span></h2>
+    <h2>对话 Router</h2>
+    <div id="chatlog"></div>
+    <form id="chatform"><input id="chatin" placeholder="如:帮我写个带测试的 LRU / 最近任务怎么样" autocomplete="off"><button type="submit">发送</button></form>
+    <h2 style="margin-top:14px">事件流 <span id="live" class="dim">(SSE)</span></h2>
     <div id="events"></div>
   </aside>
 </main>
@@ -161,6 +172,38 @@ function refresh() {
     })
     .catch(function () {});
 }
+var chatBusy = false;
+function chatLine(cls, txt) {
+  var d = document.createElement("div");
+  d.className = cls;
+  d.textContent = txt;
+  $("chatlog").appendChild(d);
+  $("chatlog").scrollTop = $("chatlog").scrollHeight;
+}
+$("chatform").onsubmit = function (ev) {
+  ev.preventDefault();
+  var msg = $("chatin").value.trim();
+  if (!msg || chatBusy) { return; }
+  chatBusy = true;
+  $("chatin").value = "";
+  chatLine("u", "你> " + msg);
+  fetch("/v1/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: msg, session: "panel", user: "panel", channel: "web" })
+  })
+    .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
+    .then(function (x) {
+      if (x.ok) {
+        var t = (x.b.tickets || []).length ? " [已分派 " + x.b.tickets.join(",") + "]" : "";
+        chatLine("a", "router> " + (x.b.reply || "(空回复)") + t);
+      } else {
+        chatLine("e", "错误: " + (x.b.error || "HTTP " + x.status));
+      }
+    })
+    .catch(function (e) { chatLine("e", "错误: " + e); })
+    .then(function () { chatBusy = false; refresh(); });
+};
 refresh();
 setInterval(refresh, 5000);
 var es = new EventSource("/panel/events");

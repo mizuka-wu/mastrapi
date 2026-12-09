@@ -6,6 +6,7 @@ import { Engine, type TicketRow } from "@mastrapi/core";
 import { createGwServer, ensureGwConfig, type GwConfig } from "@mastrapi/modelgw";
 import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
 import { mountPanel } from "@mastrapi/webview";
+import { Router } from "@mastrapi/router";
 
 const stateDir = resolve(process.env.MASTRAPI_HOME ?? ".mastrapi");
 const gwPath = join(stateDir, "gw.json");
@@ -44,7 +45,36 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-async function adminRouter(engine: Engine, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+  if (req.method === "POST" && url.pathname === "/v1/chat") {
+    if (!router) {
+      sendJson(res, 503, { error: "router alias not configured in gw.json" });
+      return true;
+    }
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const message = typeof raw.message === "string" ? raw.message : "";
+    if (!message) {
+      sendJson(res, 400, { error: "message required" });
+      return true;
+    }
+    const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+    try {
+      const r = await router.chat(
+        { session: str(raw.session) ?? "default", user: str(raw.user) ?? "local", channel: str(raw.channel) ?? "chat" },
+        message,
+      );
+      sendJson(res, 200, r);
+    } catch (e) {
+      sendJson(res, 502, { error: e instanceof Error ? e.message : String(e) });
+    }
+    return true;
+  }
   if (req.method === "POST" && url.pathname === "/v1/admin/submit") {
     let raw: Record<string, unknown>;
     try {
@@ -89,6 +119,9 @@ async function cmdStart(): Promise<void> {
   const agentDir = materializeAgentDir(stateDir, config.port, Object.keys(config.aliases));
   const supervisor = new Supervisor(engine, agentDir, Number(process.env.MASTRAPI_SLOTS ?? "4"));
   const panelRouter = mountPanel(engine);
+  const router = config.aliases.router
+    ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router" })
+    : undefined;
   const timeoutMs = Number(process.env.MASTRAPI_WORKER_TIMEOUT_S ?? "900") * 1000;
 
   engine.onReport = printReport;
@@ -117,7 +150,7 @@ async function cmdStart(): Promise<void> {
       return config;
     },
     recordLedger: (rec) => engine.recordLedger(rec),
-    admin: (req, res, url) => panelRouter(req, res, url) || adminRouter(engine, req, res, url),
+    admin: (req, res, url) => panelRouter(req, res, url) || adminRouter(engine, router, req, res, url),
   });
   await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
   writeFileSync(pidPath, String(process.pid));
@@ -134,6 +167,34 @@ async function cmdStart(): Promise<void> {
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+}
+
+async function cmdChat(text: string, flags: Record<string, string>): Promise<void> {
+  if (!text) {
+    console.error('usage: mastrapi chat <message> [--session s] [--user u] [--channel c]');
+    process.exitCode = 1;
+    return;
+  }
+  const port = gwFilePort() ?? readGwPort();
+  const res = await fetch(`http://127.0.0.1:${port}/v1/chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      message: text,
+      session: flags.session ?? "default",
+      user: flags.user ?? "local",
+      channel: flags.channel ?? "cli",
+    }),
+  });
+  const body = (await res.json()) as { reply?: string; tickets?: string[]; error?: string; toolCalls?: { tool: string }[] };
+  if (!res.ok) {
+    console.error("chat failed:", body.error ?? res.status);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(body.reply ?? "");
+  if (body.tickets?.length) console.log(`(已分派任务: ${body.tickets.join(", ")})`);
+  if (body.toolCalls?.length) console.log(`(工具: ${body.toolCalls.map((t) => t.tool).join(", ")})`);
 }
 
 async function cmdSubmit(text: string, flags: Record<string, string>): Promise<void> {
@@ -243,6 +304,9 @@ switch (cmd) {
   case "submit":
     await cmdSubmit(positional.join(" "), flags);
     break;
+  case "chat":
+    await cmdChat(positional.join(" "), flags);
+    break;
   case "ls":
     cmdLs(flags.stage);
     break;
@@ -253,6 +317,6 @@ switch (cmd) {
     cmdUsage();
     break;
   default:
-    console.log("usage: mastrapi <start|stop|submit <text>|ls [--stage]|show <id>|usage>");
+    console.log("usage: mastrapi <start|stop|submit <text>|chat <message>|ls [--stage]|show <id>|usage>");
     process.exitCode = cmd ? 1 : 0;
 }

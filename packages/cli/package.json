@@ -7,6 +7,7 @@
     "@mastrapi/core": "workspace:*",
     "@mastrapi/modelgw": "workspace:*",
     "@mastrapi/kernel": "workspace:*",
+    "@mastrapi/router": "workspace:*",
     "@mastrapi/webview": "workspace:*"
   }
 }

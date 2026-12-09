@@ -37,6 +37,13 @@ const DEFAULTS: GwConfig = {
       class: "s",
       transport: "local",
     },
+    router: {
+      base: "http://127.0.0.1:3425/v1",
+      key: "mastrapi-m1",
+      model: "auto/deepseek-flash",
+      class: "m",
+      transport: "gateway",
+    },
   },
 };
 
