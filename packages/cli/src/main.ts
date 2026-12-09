@@ -7,6 +7,7 @@ import { createGwServer, ensureGwConfig, type GwConfig } from "@mastrapi/modelgw
 import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
 import { mountPanel } from "@mastrapi/webview";
 import { Router } from "@mastrapi/router";
+import { ChannelManager } from "@mastrapi/channel";
 
 const stateDir = resolve(process.env.MASTRAPI_HOME ?? ".mastrapi");
 const gwPath = join(stateDir, "gw.json");
@@ -123,8 +124,12 @@ async function cmdStart(): Promise<void> {
     ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router" })
     : undefined;
   const timeoutMs = Number(process.env.MASTRAPI_WORKER_TIMEOUT_S ?? "900") * 1000;
+  const channels = ChannelManager.fromConfig({ stateDir, baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db });
 
-  engine.onReport = printReport;
+  engine.onReport = (t) => {
+    printReport(t);
+    channels?.notify(t);
+  };
   engine.on("launch_worker", async (p) => {
     const assignment = engine.getAssignment(String(p.assignmentId));
     if (!assignment) return;
@@ -155,8 +160,10 @@ async function cmdStart(): Promise<void> {
   await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
   writeFileSync(pidPath, String(process.pid));
   console.log(`mastrapi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
+  if (channels) void channels.start();
 
   const shutdown = (): void => {
+    channels?.stop();
     void supervisor.shutdown().finally(() => {
       engine.stopLoop();
       server.close();

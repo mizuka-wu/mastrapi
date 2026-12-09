@@ -32,6 +32,7 @@ jobs:
         run: |
           mkdir -p .mastrapi
           cp docs/gw.example.json .mastrapi/gw.json
+          cp docs/channels.example.json .mastrapi/channels.json   # 全禁用:验证渠道配置加载路径
           node packages/cli/src/main.ts start > daemon.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3470/admin/health >/dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:3470/admin/health

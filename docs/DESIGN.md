@@ -394,3 +394,13 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **版本事实**：`@mastra/core@1.87` peer 为 `ai@7`，网关同款大版本 → provider 实例直接传 `new Agent({ model })`，无适配层。内置 posthog 遥测默认开启，须经 `disable-telemetry.ts` 副作用模块（先于 `@mastra/core` 求值）关闭。
 - **状态**：会话历史 `router_message(session_id,seq,role,content,ts)` 与域表同库同事务面——审计与未来 agent-git 归档是同一份数据；崩溃后历史天然存活（daemon 无状态于内存）。
 - **入口**：`POST /v1/chat {session?,message,user?,channel?}`；CLI `mastrapi chat`；panel 聊天框。IM 渠道适配（M3b）即在此入口后挂协议转换器，Router 零改动。
+
+---
+
+## 15. M3b 渠道层（2026-12-10 落地）
+
+- **形态**：`packages/channel` = ChannelManager(适配器注册表 + 回推路由) + ChannelAdapter 接口(`start/stop/send(target,text)`)。入站回调统一走 `ingest(adapter,target,user,text)` → 本进程 `POST /v1/chat`——渠道与 Router 之间只有一根 HTTP 内环,加新渠道不碰 daemon 内核。
+- **归属即字符串**：ticket.channel 采用 `"<adapter>:<target>"`(如 `feishu:oc_xxx`)。零 schema 改动,审计粒度直达会话级:用量台账、panel 表、notify 路由都从这一个字段派生。Router 会话 id 同值(`feishu:oc_xxx`),多轮记忆天然按聊天窗口隔离。
+- **飞书选型**:WebSocket 长连接(`@larksuiteoapi/node-sdk` WSClient)——家庭/内网 daemon 无公网回调地址即可收事件;回复优先 `im.message.reply` 挂回原消息,无上下文时退化为 `im.message.create(chat_id)`。open_id→用户名映射表放渠道配置,审计用户名与 IM 账号解耦。
+- **回推恰好一次**:`deliver_report` effect 触发 `notify()` → `im_notify(ticket_id PRIMARY KEY)` INSERT OR IGNORE 先占位再发送;发送失败删占位,后续事件可重试。崩溃重放 report 时占位仍在,不会重复轰炸 IM。
+- **边界**:入站仅 text 消息、只认 sender_type=user、剥 @ 提及;富文本/图片留待扩展。`channels.json` 缺失或全禁用 → daemon 无渠道运行(CI 即此路径)。

@@ -5,6 +5,7 @@
   "bin": { "mastrapi": "./src/main.ts" },
   "dependencies": {
     "@mastrapi/core": "workspace:*",
+    "@mastrapi/channel": "workspace:*",
     "@mastrapi/modelgw": "workspace:*",
     "@mastrapi/kernel": "workspace:*",
     "@mastrapi/router": "workspace:*",

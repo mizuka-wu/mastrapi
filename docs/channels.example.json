@@ -1,0 +1,11 @@
+{
+  "_说明": "复制为 <stateDir>/channels.json。channel 命名 'feishu:<chat_id>',任务/用量按会话归属审计;完成报告自动回推到原会话。",
+  "feishu": {
+    "enabled": false,
+    "app_id": "cli_xxx",
+    "app_secret": "xxx",
+    "users": { "ou_xxx_open_id": "wuyiwei" },
+    "default_user": "im-user"
+  },
+  "console": { "enabled": false }
+}
