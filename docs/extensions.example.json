@@ -9,5 +9,12 @@
       "alias": "worker",
       "repos": [{ "name": "pi", "url": "https://github.com/earendil-works/pi" }]
     }
+  },
+  {
+    "_说明": "agent-git 会话归档:审计流(ticket/对话/事件/用量/会话树)增量导出 + git 提交;remote_url 可选推送。",
+    "module": "extensions/archive.ts",
+    "name": "archive",
+    "enabled": false,
+    "config": { "interval_s": 900, "sessions": true }
   }
 ]
