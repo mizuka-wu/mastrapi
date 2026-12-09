@@ -384,3 +384,13 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - quicksand 11s boot 意味着 L1 可"按 Ticket 冷启动"而不必常驻 VM 池；VM 池退化为性能优化项。
 - §12 tier 成本模型实锤：router/eval/aux 走本地 1.5B 后单次决策 ~0.15s、0 token 成本，"两级过滤的模型评估"这一最频繁环节直接归零；4 并发实测证实 §12.2 单槽探测+优先级队列是必须而非可选。
 - M0 工件保留在 `.m0/`（pi-test 工程、bench、qs_test、模型文件），M1 直接复用。
+
+---
+
+## 14. M3a Router 对话层（2026-12-09 落地）
+
+- **边界**：Router 只对话与分派，永不执行——工具面仅 `submit_task`/`task_status`，真实工作全部落到 Engine→pi worker。Mastra 只吃"对话路由"这一格，Workflow/网络/持久执行等编排能力暂不启用（Engine 已实现 DSH 四支柱，不做二次编排）。
+- **模型回路**：Router 的模型 = `createOpenAICompatible(baseURL=自家网关/v1)` + alias `router`。对话自身消耗与 worker 消耗在同一台账同口径计量（`purpose=router`），"省 token"目标可全程对账。
+- **版本事实**：`@mastra/core@1.87` peer 为 `ai@7`，网关同款大版本 → provider 实例直接传 `new Agent({ model })`，无适配层。内置 posthog 遥测默认开启，须经 `disable-telemetry.ts` 副作用模块（先于 `@mastra/core` 求值）关闭。
+- **状态**：会话历史 `router_message(session_id,seq,role,content,ts)` 与域表同库同事务面——审计与未来 agent-git 归档是同一份数据；崩溃后历史天然存活（daemon 无状态于内存）。
+- **入口**：`POST /v1/chat {session?,message,user?,channel?}`；CLI `mastrapi chat`；panel 聊天框。IM 渠道适配（M3b）即在此入口后挂协议转换器，Router 零改动。
