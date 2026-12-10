@@ -18,6 +18,8 @@ jobs:
       - run: npx tsc --noEmit
       - name: qqbot protocol mock (loopback gateway+REST)
         run: node tools/qqbot-mock-test.mjs
+      - name: mcp facade mock (spawn server, JSON-RPC over stdio)
+        run: node tools/mcp-smoke-test.mjs
 
   smoke:
     runs-on: ubuntu-latest

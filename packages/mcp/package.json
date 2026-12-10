@@ -1,0 +1,10 @@
+{
+  "name": "@mastrapi/mcp",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": { ".": "./src/main.ts" },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.1.13"
+  }
+}

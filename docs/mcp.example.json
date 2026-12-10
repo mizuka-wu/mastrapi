@@ -1,0 +1,14 @@
+{
+  "_说明": "MCP 客户端配置片段(magpie Library→MCP / 任意 mcpServers 配置)。args 用绝对路径;env 可省(默认 http://127.0.0.1:3470/v1,归属 mcp@mcp)。",
+  "mcpServers": {
+    "mastrapi": {
+      "command": "node",
+      "args": ["/ABSOLUTE/PATH/TO/mastrapi/packages/mcp/src/main.ts"],
+      "env": {
+        "MASTRAPI_URL": "http://127.0.0.1:3470/v1",
+        "MASTRAPI_MCP_USER": "wuyiwei",
+        "MASTRAPI_MCP_CHANNEL": "mcp:magpie"
+      }
+    }
+  }
+}

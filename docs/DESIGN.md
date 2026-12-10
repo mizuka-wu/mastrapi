@@ -442,3 +442,13 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **三面消费**：HTTP `GET /v1/wiki/search|tree|page`（page 做仓库根收敛防 `../` 穿越）；CLI `mastrapi wiki <q> [--repo]` / `--page repo/path.md`；**Router 工具 `wiki_search`**——INSTRUCTIONS 明令"托管项目问题走 wiki_search，wiki 能答就不许 submit_task"。实测问"哪个项目做过登录限流"：模型先英文 AND 查空→自动换中文短词重试→命中 demo 并主动排除关键词撞车的 quicksand，`tickets=[]`。
 - **面板 Wiki Tab**：搜索框+命中列表（FTS `[]` 高亮）+点击阅读原页面；启动即显示已收录仓库与页数。
 - **取舍**：bm25 短文档占优（quicksand 一句"与登录限流无关"也会命中——正确行为，相关性≠重要性，交给 Router 判读）；search 索引常驻主库（同进程写、CLI 走 HTTP 只读，无多写者竞态）；MCP 门面工具（M6）届时直接复用 engine.wiki。
+
+---
+
+## 20. MCP 门面（2026-12-10 落地）
+
+- **形态**：`packages/mcp/src/main.ts` = stdio MCP 服务器（`@modelcontextprotocol/sdk`+zod4，Node 原生跑 .ts 零构建）。纯翻译层：三工具全部转发 daemon HTTP——不 import 内核，daemon 挂了报 isError 而非崩客户端。
+- **瘦面裁定**（§12.3）：恰好三个门面工具 `submit_task`/`task_status`/`wiki_search`。平台其余能力一律走 `mastrapi` CLI（分层 --help 按需学习，不占每轮 schema token）——MCP 侧扩张=回归税，冻结。
+- **归属**：默认 `user=mcp, channel=mcp`，args 可逐次覆盖（审计上 MCP 来客与 IM/CLI 同一套归属体系，无需特判）；`sandbox:true`→`envTier=l1`。
+- **验收**：`tools/mcp-smoke-test.mjs` 回环 mock daemon + 真 spawn，走完整 JSON-RPC（initialize→tools/list 恰三件→三工具 call：中文查询透传、默认归属、sandbox 映射、透传覆盖）。CI 常跑。
+- **接入**：`docs/mcp.example.json` 片段，magpie Library→MCP 直配。
