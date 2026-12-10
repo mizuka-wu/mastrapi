@@ -39,6 +39,7 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 - `packages/mcp`：MCP 门面（stdio）——恰好三个工具 `submit_task`/`task_status`/`wiki_search`，全部转发 daemon HTTP；其余能力走 CLI（工具面瘦身，省每轮 schema token）
 - `packages/repofs`：git 原语（R9）——托管仓库注册表 + 每工单 `mastrapi/<ticket>` worktree（物理并发）+ 双通道集成：git-only stack（`integrate`，冲突如实停留）/ GitButler 桥接（`--but`：`but apply`+`but merge` 逐条 land 主干）
 - `packages/webview`：`/panel` 控制页（自包含单页 + SSE 事件流，零外部资源）
+- `cf/runner`：Cloudflare runner（L2 轻量算力，选配）——模型写的 JS 进一次性 Dynamic Worker 沙箱（零网络），`caps.fetchAllowed/store` RPC 回 loader 执行（host 清单 + R2 制品），D1 任务状态；`mastrapi cf` 直连
 
 设计细节见 [docs/DESIGN.md](docs/DESIGN.md)，调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
 
@@ -73,7 +74,8 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **M4 wiki 检索**：deepwiki 产物自动进 FTS5 三元组索引（中文子串可查，插件写完即搜得到）；三面消费——HTTP `/v1/wiki/search|tree|page`、CLI `mastrapi wiki <关键词>`、**Router 工具 `wiki_search`**（"哪个项目做过 X"零 token 回答，实测不再误派 worker）；面板新增 Wiki Tab（搜索/命中高亮/点击阅读）
 - [x] **MCP 门面**：`node packages/mcp/src/main.ts` 即 stdio MCP 服务器（magpie/任何 MCP 客户端 command 直配）；瘦面三工具 submit_task/task_status/wiki_search，归属默认 `mcp@mcp` 可覆盖，`sandbox:true`→L1；`tools/mcp-smoke-test.mjs` 回环验收进 CI
 - [x] **R9 GitButler 集成面**：`mastrapi repo add <name> <url>` 注册托管仓库 → `submit --repo` 的工单直接在 `mastrapi/<ticket>` worktree 里干活（成功自动收口提交，session/.agentdir 永不入库），多工单物理并发；落地两条路：`integrate <repo> <tkt…> [--push]`（git-only stack，冲突停在最后成功点）或 `--but`（GitButler `but merge` 逐条 land 主干推 origin，实测双工单落 `origin/main`）
-- [ ] **M3c+** Telegram 等更多渠道、Cloudflare Workers 远程执行、插件依赖注入/权限声明
+- [x] **R5 CF runner(选配)**:`cf/runner` 部署到 Workers(免费额度可跑)--Code Mode 官方形态(Dynamic Workers + capability RPC,无 eval),D1 状态 + R2 制品回传,`mastrapi cf health|submit|status|get` 直连;`tools/cf-runner-test.mjs` 全链验收进 CI
+- [ ] **M3c+** Telegram 等更多渠道、插件依赖注入/权限声明、quicksand L1 沙箱(不受信代码面)
 
 ## License
 

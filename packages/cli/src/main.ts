@@ -369,6 +369,70 @@ function cmdIntegrate(args: string[], flags: Record<string, string>): void {
   else console.log(`栈分支 ${r.stack} 就绪(本地)。--push 推远端;PR: gh pr create --base <主干> --head ${r.stack}`);
 }
 
+async function cmdCf(args: string[], flags: Record<string, string>): Promise<void> {
+  const base = (flags.url ?? process.env.MASTRAPI_CF_URL ?? "").replace(/\/+$/, "");
+  const token = flags.token ?? process.env.MASTRAPI_CF_TOKEN ?? "";
+  if (!base) {
+    console.error("用法: mastrapi cf health|submit <code|--file f.js> [--args '<json>']|status <id>|get <id> <制品> --url https://runner.example --token t");
+    process.exitCode = 1;
+    return;
+  }
+  const call = async (path: string, init?: RequestInit): Promise<Response> =>
+    fetch(base + path, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(init?.headers ?? {}) } });
+  const sub = args[0] ?? "health";
+  if (sub === "health") {
+    const r = await call("/health");
+    console.log((await r.text()).trim());
+    if (!r.ok) process.exitCode = 1;
+    return;
+  }
+  if (sub === "submit") {
+    const code = flags.file ? readFileSync(flags.file, "utf8") : args.slice(1).join(" ");
+    if (!code.trim()) {
+      console.error("submit 需要 code(位置参数或 --file)");
+      process.exitCode = 1;
+      return;
+    }
+    const body: Record<string, unknown> = { code };
+    if (flags.args) body.args = JSON.parse(flags.args);
+    const r = await call("/tasks", { method: "POST", body: JSON.stringify(body) });
+    const t = (await r.json()) as { id?: string; status?: string; result?: unknown; logs?: string[]; error?: string };
+    console.log(`task ${t.id ?? "?"} → ${t.status ?? "?"}`);
+    if (t.logs?.length) console.log(t.logs.join("\n"));
+    if (t.status === "done") console.log("result:", JSON.stringify(t.result));
+    else console.error("error:", t.error);
+    if (t.status !== "done") process.exitCode = 1;
+    return;
+  }
+  if (sub === "status" && args[1]) {
+    const r = await call(`/tasks/${encodeURIComponent(args[1])}`);
+    const t = (await r.json()) as Record<string, unknown>;
+    if (!r.ok) {
+      console.error(String(t.error ?? r.status));
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`task ${String(t.id)}  ${String(t.status)}  ${String(t.duration_ms)}ms  code=${String(t.code_len)}B`);
+    if (t.error) console.error("error:", String(t.error));
+    if (t.logs) console.log("logs:", String(t.logs));
+    if (t.result) console.log("result:", String(t.result));
+    if (Array.isArray(t.artifacts) && t.artifacts.length) console.log("artifacts:", (t.artifacts as string[]).join(", "));
+    return;
+  }
+  if (sub === "get" && args[1] && args[2]) {
+    const r = await call(`/tasks/${encodeURIComponent(args[1])}/artifacts/${encodeURIComponent(args[2])}`);
+    if (!r.ok) {
+      console.error("制品拉取失败:", (await r.text()).slice(0, 120));
+      process.exitCode = 1;
+      return;
+    }
+    console.log(await r.text());
+    return;
+  }
+  console.error("cf 子命令:health|submit|status|get");
+  process.exitCode = 1;
+}
+
 function cmdLs(stage?: string): void {
   const engine = new Engine(stateDir);
   for (const t of engine.listTickets(stage)) {
@@ -481,7 +545,10 @@ switch (cmd) {
   case "integrate":
     cmdIntegrate(positional, flags);
     break;
+  case "cf":
+    await cmdCf(positional, flags);
+    break;
   default:
-    console.log("usage: mastrapi <start|stop|submit <text> [--repo r]|chat|ls|show|usage|wiki|repo add|sync|ls|branches|work|integrate>");
+    console.log("usage: mastrapi <start|stop|submit [--repo]|chat|ls|show|usage|wiki|repo|integrate|cf health|submit|status|get>");
     process.exitCode = cmd ? 1 : 0;
 }

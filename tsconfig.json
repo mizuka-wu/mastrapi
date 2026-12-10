@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["packages/*/src/**/*.ts", "extensions/**/*.ts"]
+  "include": ["packages/*/src/**/*.ts", "extensions/**/*.ts", "cf/runner/src/**/*.ts"]
 }

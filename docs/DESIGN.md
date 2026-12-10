@@ -463,3 +463,14 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **but 桥**(实测 0.23.5):`but apply <branch>`→`but merge <branch> --yes` 逐条 land 主干并推 origin——人逐条放行语义,失败即停不回滚(已推不可逆,输出里给出 revert 指引)。`but merge` 语法注意:目标是 base 分支,无 `--to`。
 - **验收**:`tools/repofs-test.mjs`(临时 origin 回环:add/收口/重入/exclude/stack/push/冲突停留/未注册报错,CI 常跑);but 桥本地实测双工单 `origin/main` 含两 feat。
 - **边界**:worktree GC 未做(工单量小,`git worktree prune` 手动);stack 冲突自动解决(ours/theirs 策略)不做——集成是人/Router 的决策点;PR 流程走 `but pr new`/`gh`,mastrapi 只把分支摆好。
+
+---
+
+## 22. R5 部分落地:CF runner(Code Mode,2026-12-10)
+
+- **形态**(CF 官方 Code Mode,2026-12 稳定 API):主 Worker=loader,导出 `Runner extends WorkerEntrypoint` capability 类(`fetchAllowed`/`store`,props 携 taskId/capHosts,沙箱永不可见);每任务 `env.LOADER.load({env:{CAPS:stub}, globalOutbound:null, limits:{cpuMs:5000}})` 起一次性 Dynamic Worker,模型代码=模块内 `class Code extends WorkerEntrypoint` 的 run 体。无字符串 eval:workerd 编译模块(主 Worker eval 被禁,`new Function` 路线已毙)。
+- **能力面=RPC 回调**:沙箱 `caps.fetchAllowed/store` 每次调用回到 loader 执行——host 清单、UA 补丁(GitHub 拒 workerd 默认 UA)、R2 前缀写、尺寸上限全在主机侧;制品 `tasks/<id>/<name>`,HTTP GET 回读。D1 `task` 行:running→done/failed,logs/result JSON。
+- **API**:POST /tasks(同步执行返回全量)/GET /tasks/:id(含 artifacts 清单)/GET …/artifacts/:name/GET /health;Bearer 定长比较。CLI `mastrapi cf health|submit|status|get`。
+- **坑**:①模块只许导出 class/Handler 命名入口(导出 const 直接启动失败);②R2 `list()` 新 runtime 返回 `objects[].key`(旧 `keys[].name` 废);③wrangler dev 沙箱错误页是 HTML,客户端按 JSON 解析会怪——测试以 CLI 子命令断言。
+- **验收**:`tools/cf-runner-test.mjs`(wrangler dev + CLI 真进程,7 断言,CI 常跑;api.github.com/zen 实测可达)。
+- **未做**:异步队列(DO 排队)、R2→沙箱输入面、pi-in-VM(L1 重身)。M5 剩余=quicksand L1。

@@ -14,6 +14,7 @@
     "@larksuiteoapi/node-sdk": "^1.50.0",
     "@mastrapi/ext": "workspace:*",
     "@types/node": "^26.6.11",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "wrangler": "^4.172.1"
   }
 }
