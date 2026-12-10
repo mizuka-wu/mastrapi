@@ -37,6 +37,7 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 - `packages/channel`：IM 渠道内核 = 纯总线（适配器注册表 + 回推路由；渠道即插件——console/飞书/QQ 机器人等协议全在 `extensions/*.ts` 经 `api.channel` 注册；ticket 渠道形如 `<adapter>:<target>`，完成报告经 `im_notify` 恰好一次回推原会话）
 - `packages/cli`：`mastrapi start|stop|submit|chat|ls|show|usage|wiki`
 - `packages/mcp`：MCP 门面（stdio）——恰好三个工具 `submit_task`/`task_status`/`wiki_search`，全部转发 daemon HTTP；其余能力走 CLI（工具面瘦身，省每轮 schema token）
+- `packages/repofs`：git 原语（R9）——托管仓库注册表 + 每工单 `mastrapi/<ticket>` worktree（物理并发）+ 双通道集成：git-only stack（`integrate`，冲突如实停留）/ GitButler 桥接（`--but`：`but apply`+`but merge` 逐条 land 主干）
 - `packages/webview`：`/panel` 控制页（自包含单页 + SSE 事件流，零外部资源）
 
 设计细节见 [docs/DESIGN.md](docs/DESIGN.md)，调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
@@ -71,7 +72,8 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **M3e 沙箱执行**：`MASTRAPI_SANDBOX=1` + `submit --sandbox` 即走 VM(一次性构建镜像:`pip install 'quick-sandbox[alpine]'` + node 镜像装 pi 同版本 + save);实测 9.7s ready,uname 为 guest Linux,文件经 9p 落宿主,ledger 归因不变,daemon 重启无 QEMU 残留
 - [x] **M4 wiki 检索**：deepwiki 产物自动进 FTS5 三元组索引（中文子串可查，插件写完即搜得到）；三面消费——HTTP `/v1/wiki/search|tree|page`、CLI `mastrapi wiki <关键词>`、**Router 工具 `wiki_search`**（"哪个项目做过 X"零 token 回答，实测不再误派 worker）；面板新增 Wiki Tab（搜索/命中高亮/点击阅读）
 - [x] **MCP 门面**：`node packages/mcp/src/main.ts` 即 stdio MCP 服务器（magpie/任何 MCP 客户端 command 直配）；瘦面三工具 submit_task/task_status/wiki_search，归属默认 `mcp@mcp` 可覆盖，`sandbox:true`→L1；`tools/mcp-smoke-test.mjs` 回环验收进 CI
-- [ ] **M3c+** Telegram 等更多渠道、Cloudflare Workers 远程执行、GitButler 虚拟分支、插件依赖注入/权限声明
+- [x] **R9 GitButler 集成面**：`mastrapi repo add <name> <url>` 注册托管仓库 → `submit --repo` 的工单直接在 `mastrapi/<ticket>` worktree 里干活（成功自动收口提交，session/.agentdir 永不入库），多工单物理并发；落地两条路：`integrate <repo> <tkt…> [--push]`（git-only stack，冲突停在最后成功点）或 `--but`（GitButler `but merge` 逐条 land 主干推 origin，实测双工单落 `origin/main`）
+- [ ] **M3c+** Telegram 等更多渠道、Cloudflare Workers 远程执行、插件依赖注入/权限声明
 
 ## License
 

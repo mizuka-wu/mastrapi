@@ -20,6 +20,8 @@ jobs:
         run: node tools/qqbot-mock-test.mjs
       - name: mcp facade mock (spawn server, JSON-RPC over stdio)
         run: node tools/mcp-smoke-test.mjs
+      - name: repofs git-only loopback (worktree/stack/conflict)
+        run: node tools/repofs-test.mjs
 
   smoke:
     runs-on: ubuntu-latest

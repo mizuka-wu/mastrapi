@@ -8,6 +8,7 @@
     "@mastrapi/channel": "workspace:*",
     "@mastrapi/ext": "workspace:*",
     "@mastrapi/modelgw": "workspace:*",
+    "@mastrapi/repofs": "workspace:*",
     "@mastrapi/kernel": "workspace:*",
     "@mastrapi/router": "workspace:*",
     "@mastrapi/webview": "workspace:*"

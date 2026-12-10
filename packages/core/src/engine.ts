@@ -13,6 +13,8 @@ export interface SubmitInput {
   channel?: string;
   alias?: string;
   envTier?: string;
+  /** 绑定的托管仓库名(repofs `repo add` 注册过);worker 直接在 mastrapi/<ticket> worktree 里干活。 */
+  repo?: string;
 }
 
 export interface LedgerRecord {
@@ -49,6 +51,7 @@ export interface TicketRow {
   origin_trigger: string | null;
   model_alias: string;
   env_tier: string;
+  repo: string | null;
   report: string | null;
   report_ts: string | null;
 }
@@ -146,9 +149,9 @@ export class Engine {
     try {
       this.db.prepare("INSERT INTO trigger_msg(id,ts,source,channel,sender,text) VALUES(?,?,?,?,?,?)")
         .run(triggerId, now(), channel, channel, user, input.text);
-      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(ticketId, now(), now(), "open", title, input.text, user, channel, triggerId, alias, input.envTier ?? "l0");
+      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(ticketId, now(), now(), "open", title, input.text, user, channel, triggerId, alias, input.envTier ?? "l0", input.repo ?? null);
       this.db.prepare("INSERT INTO stage_history(ticket_id,stage,ts,note) VALUES(?,?,?,?)").run(ticketId, "open", now(), null);
       this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(assignmentId, ticketId, now(), "pending");
       this.db.prepare("INSERT INTO effects(kind,payload,status,next_ts) VALUES(?,?,?,?)")

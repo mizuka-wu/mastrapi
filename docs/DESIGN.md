@@ -452,3 +452,14 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **归属**：默认 `user=mcp, channel=mcp`，args 可逐次覆盖（审计上 MCP 来客与 IM/CLI 同一套归属体系，无需特判）；`sandbox:true`→`envTier=l1`。
 - **验收**：`tools/mcp-smoke-test.mjs` 回环 mock daemon + 真 spawn，走完整 JSON-RPC（initialize→tools/list 恰三件→三工具 call：中文查询透传、默认归属、sandbox 映射、透传覆盖）。CI 常跑。
 - **接入**：`docs/mcp.example.json` 片段，magpie Library→MCP 直配。
+
+---
+
+## 21. R9 落地：repofs + GitButler 集成面（2026-12-10）
+
+- **裁定兑现**（§6）：物理并发=worktree,逻辑归属=分支,集成面双通道。`ticket.repo`(ALTER 迁移)→ supervisor 一处分支:绑仓工单 cwd=`worktrees/<repo>/<ticket>`,分支 `mastrapi/<ticket>`;成功收口 `add -A -- . :(exclude)session :(exclude).agentdir`(运行时目录永不入库,info/exclude 对 linked worktree 跨版本不可靠,改 pathspec 硬排除);失败路径**故意留脏**供续跑/人检查。
+- **仓库拓扑**:`repo add` 全量 clone 至 `repos/<name>`(兼 but 工作区,仓库级身份 `mastrapi@mastrapi.local` 入 local config——but merge 的 merge commit 吃这份);`repos.json` 注册表。worktree 重入=复用(macOS tmpdir 软链让 porcelain 路径比对失配,改 `rev-parse --is-inside-work-tree` 探本体+prune 重试)。
+- **git-only stack**(CI/默认):`mastrapi/stack-<repo>` 按序 `merge --no-ff`;冲突→`merge --abort` 该条,栈停在最后成功点,如实报 `conflict`;`--push` 才动 origin。
+- **but 桥**(实测 0.23.5):`but apply <branch>`→`but merge <branch> --yes` 逐条 land 主干并推 origin——人逐条放行语义,失败即停不回滚(已推不可逆,输出里给出 revert 指引)。`but merge` 语法注意:目标是 base 分支,无 `--to`。
+- **验收**:`tools/repofs-test.mjs`(临时 origin 回环:add/收口/重入/exclude/stack/push/冲突停留/未注册报错,CI 常跑);but 桥本地实测双工单 `origin/main` 含两 feat。
+- **边界**:worktree GC 未做(工单量小,`git worktree prune` 手动);stack 冲突自动解决(ours/theirs 策略)不做——集成是人/Router 的决策点;PR 流程走 `but pr new`/`gh`,mastrapi 只把分支摆好。

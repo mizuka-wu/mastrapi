@@ -9,6 +9,7 @@ import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
 import { mountPanel } from "@mastrapi/webview";
 import { Router } from "@mastrapi/router";
 import { ChannelManager } from "@mastrapi/channel";
+import { RepoFs } from "@mastrapi/repofs";
 import { ExtensionHost } from "@mastrapi/ext";
 
 const stateDir = resolve(process.env.MASTRAPI_HOME ?? ".mastrapi");
@@ -92,7 +93,7 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       return true;
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-    const r = engine.submit({ text, user: str(raw.user), channel: str(raw.channel), alias: str(raw.alias), envTier: raw.envTier === "l1" ? "l1" : undefined });
+    const r = engine.submit({ text, user: str(raw.user), channel: str(raw.channel), alias: str(raw.alias), envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo) });
     sendJson(res, 201, { ok: true, ...r });
     return true;
   }
@@ -179,6 +180,7 @@ async function cmdStart(): Promise<void> {
       prompt: workerPrompt(ticket.brief, ticket.id),
       timeoutMs,
       envTier: ticket.env_tier === "l1" ? "l1" : "l0",
+      repo: ticket.repo ?? undefined,
     });
   });
 
@@ -245,7 +247,7 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
   const res = await fetch(`http://127.0.0.1:${port}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, envTier: flags.sandbox ? "l1" : undefined }),
+    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined }),
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
@@ -300,6 +302,71 @@ async function cmdWiki(query: string, flags: Record<string, string>): Promise<vo
     console.log(`${h.repo}/${h.path}  ·  ${h.title}`);
     console.log(`    ${h.snippet.replace(/\s+/g, " ")}`);
   }
+}
+
+function cmdRepo(args: string[], flags: Record<string, string>): void {
+  const rfs = new RepoFs(stateDir);
+  const sub = args[0] ?? "ls";
+  if (sub === "add") {
+    const [, name, url] = args;
+    if (!name || !url) {
+      console.error("用法: mastrapi repo add <name> <git-url>");
+      process.exitCode = 1;
+      return;
+    }
+    const m = rfs.add(name, url);
+    console.log(`已注册 ${name} → ${m.url}(主干 ${m.default_branch};工作区 stateDir/repos/${name})`);
+  } else if (sub === "sync") {
+    const names = args[1] ? [args[1]] : Object.keys(rfs.list());
+    for (const n of names) {
+      rfs.sync(n);
+      console.log(`已同步 ${n}`);
+    }
+  } else if (sub === "branches") {
+    const name = args[1];
+    if (!name) {
+      console.error("用法: mastrapi repo branches <name>");
+      process.exitCode = 1;
+      return;
+    }
+    for (const b of rfs.branches(name)) console.log(`${b.branch}  ${b.head}  ${b.date.slice(0, 19)}  ${b.subject}`);
+  } else if (sub === "work") {
+    const [, name, ticket] = args;
+    if (!name || !ticket) {
+      console.error("用法: mastrapi repo work <name> <ticketId>");
+      process.exitCode = 1;
+      return;
+    }
+    console.log(rfs.worktree(name, ticket));
+  } else {
+    const all = rfs.list();
+    const names = Object.keys(all);
+    if (names.length === 0) console.log("(未注册仓库:mastrapi repo add <name> <git-url>)");
+    for (const n of names) console.log(`${n}  主干 ${all[n].default_branch}  ${all[n].url}`);
+    void flags;
+  }
+}
+
+function cmdIntegrate(args: string[], flags: Record<string, string>): void {
+  const [name, ...tickets] = args;
+  if (!name || tickets.length === 0) {
+    console.error("用法: mastrapi integrate <repo> <tkt_a> [tkt_b…] [--push] [--but]");
+    process.exitCode = 1;
+    return;
+  }
+  const rfs = new RepoFs(stateDir);
+  const useBut = flags.but === "true";
+  const r = useBut
+    ? rfs.integrateBut(name, tickets)
+    : rfs.integrate(name, tickets, { push: flags.push === "true" });
+  for (const t of r.merged) console.log(`✓ ${t} → ${r.stack}`);
+  if (!r.ok) {
+    console.error(`✗ 停在 ${r.conflict}(栈保留在最后成功点${useBut ? ";but 已推送的不可回滚" : ",未推送可重来"})`);
+    process.exitCode = 1;
+    return;
+  }
+  if (r.pushed) console.log(`已推 ${r.pushed}`);
+  else console.log(`栈分支 ${r.stack} 就绪(本地)。--push 推远端;PR: gh pr create --base <主干> --head ${r.stack}`);
 }
 
 function cmdLs(stage?: string): void {
@@ -408,7 +475,13 @@ switch (cmd) {
   case "wiki":
     await cmdWiki(positional.join(" "), flags);
     break;
+  case "repo":
+    cmdRepo(positional, flags);
+    break;
+  case "integrate":
+    cmdIntegrate(positional, flags);
+    break;
   default:
-    console.log("usage: mastrapi <start|stop|submit <text>|chat <message>|ls [--stage]|show <id>|usage|wiki <q>|wiki --page r/p.md>");
+    console.log("usage: mastrapi <start|stop|submit <text> [--repo r]|chat|ls|show|usage|wiki|repo add|sync|ls|branches|work|integrate>");
     process.exitCode = cmd ? 1 : 0;
 }

@@ -18,7 +18,7 @@ export function migrate(db: DatabaseSync): void {
     stage TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
     user TEXT NOT NULL, channel TEXT NOT NULL, origin_trigger TEXT,
     model_alias TEXT NOT NULL DEFAULT 'worker', env_tier TEXT NOT NULL DEFAULT 'l0',
-    report TEXT, report_ts TEXT
+    repo TEXT, report TEXT, report_ts TEXT
   );
   CREATE TABLE IF NOT EXISTS assignment (
     id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES ticket(id),
@@ -54,4 +54,7 @@ export function migrate(db: DatabaseSync): void {
   CREATE INDEX IF NOT EXISTS idx_ledger_user_day ON usage_ledger(user, ts);
   CREATE INDEX IF NOT EXISTS idx_effects_due ON effects(status, next_ts);
   `);
+  // 旧库加列:CREATE IF NOT EXISTS 不补新字段,PRAGMA 探测后补。
+  const cols = db.prepare("PRAGMA table_info(ticket)").all() as unknown as { name: string }[];
+  if (!cols.some((c) => c.name === "repo")) db.exec("ALTER TABLE ticket ADD COLUMN repo TEXT");
 }

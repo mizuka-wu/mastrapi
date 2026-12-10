@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { RepoFs, ticketBranch } from "@mastrapi/repofs";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { BusyError, type Engine } from "@mastrapi/core";
@@ -41,6 +42,8 @@ export interface WorkerSpec {
   timeoutMs: number;
   /** l1 = run inside a quicksand VM (needs sandbox config); anything else runs on host. */
   envTier?: "l0" | "l1";
+  /** 托管仓库名:worker cwd 改为该仓库的 mastrapi/<ticket> worktree,结束后脏改动自动收口提交。 */
+  repo?: string;
 }
 
 /**
@@ -80,7 +83,10 @@ export class Supervisor {
     if (this.running.size >= this.maxSlots) {
       throw new BusyError(`worker slots full (${this.maxSlots})`);
     }
-    const cwd = join(this.engine.workersDir, spec.ticketId);
+    // 绑定仓库的工单:物理隔离由 worktree 承载(DESIGN §6/R9),否则普通工单目录。
+    const cwd = spec.repo
+      ? new RepoFs(this.engine.stateDir).worktree(spec.repo, spec.ticketId)
+      : join(this.engine.workersDir, spec.ticketId);
     const sessionDir = join(cwd, "session");
     mkdirSync(cwd, { recursive: true });
     const resumeFrom = latestSession(sessionDir);
@@ -168,6 +174,24 @@ export class Supervisor {
             tokensOut,
           });
         } else {
+          // 成功即收口:脏改动全部提交到 mastrapi/<ticket> 分支;失败路径故意留脏供续跑/人工检查。
+          if (spec.repo) {
+            try {
+              const oid = new RepoFs(this.engine.stateDir).commitAll(spec.repo, spec.ticketId, `mastrapi: ${spec.ticketId}`);
+              if (oid) {
+                this.engine.emit("assignment.worktree_committed", `assignment:${spec.assignmentId}`, {
+                  repo: spec.repo,
+                  branch: ticketBranch(spec.ticketId),
+                  oid,
+                });
+              }
+            } catch (e) {
+              this.engine.emit("assignment.worktree_commit_failed", `assignment:${spec.assignmentId}`, {
+                repo: spec.repo,
+                error: String((e as Error).message ?? e),
+              });
+            }
+          }
           this.engine.finishAssignment(spec.assignmentId, true, {
             result: finalText || "(no assistant text)",
             tokensIn,
