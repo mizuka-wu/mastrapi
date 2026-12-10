@@ -474,3 +474,14 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **坑**:①模块只许导出 class/Handler 命名入口(导出 const 直接启动失败);②R2 `list()` 新 runtime 返回 `objects[].key`(旧 `keys[].name` 废);③wrangler dev 沙箱错误页是 HTML,客户端按 JSON 解析会怪——测试以 CLI 子命令断言。
 - **验收**:`tools/cf-runner-test.mjs`(wrangler dev + CLI 真进程,7 断言,CI 常跑;api.github.com/zen 实测可达)。
 - **未做**:异步队列(DO 排队)、R2→沙箱输入面、pi-in-VM(L1 重身)。M5 剩余=quicksand L1。
+
+---
+
+## 21. ext v2：声明式拓展面 + worker 型算力（2026-12-10 落地）
+
+- **裁定（用户）**：Cloudflare runner 不进内核路由层——它就是一种沙箱/算力能力，与 L1 平级，**降为 worker 型插件**。内核里 CF 专属代码清零（`mastrapi cf` 子命令保留为纯调试面，直连 runner URL，不经 daemon）；机器消费路径唯一：`extensions/cfworker.ts` 经 `api.exec` 注册 provider → Router `remote_exec` 工具。
+- **permissions（硬闸）**：entry 上 `permissions: [...]` 白名单；闸住 `submit/cron/channel/exec` 四个面，越权调用直接抛 `permission "x" not declared`（setup 期抛出=该插件装载失败）。**缺省=v1 三件套**（submit/cron/channel），存量 extensions.json 零改动可跑；`exec` 属新面必须显式声明。`log/stateDir/onStop/deps` 不闸。
+- **requires + provides（DI）**：entry `requires: [name]` 决定拓扑装载序；插件可导出 `provides()`，宿主在装载成功后存入服务表，依赖方经 `api.deps.<name>` 取用。失败语义按子树收敛：缺依赖/依赖成环/自身抛错→仅该 entry 及其下游失败，其余照常装载（daemon 不因插件炸）。
+- **execProvider**：`ExecRegistry`（内核侧只有这本账——register/get/list，无名 get=首个注册者作默认）。Router 侧 `createRouterTools(...,execs)` 仅在注册表非空时挂出 `remote_exec` 工具（INSTRUCTIONS 同步追加"便宜计算走 remote_exec 不派 worker"一条）；结果统一映射 `{output(JSON string)|logs|error}`，服务端差异（CF 的 `{id,status,logs,result}`）封死在插件里。
+- **cfworker 插件**：`GET /health`、`POST /tasks {code,args}` bearer=RUNNER_TOKEN；装载时探活打日志，运行期失败映射为 `{ok:false,error}`（不抛）。token 是插件 config，不进 gw 计量——runner 本身零模型调用。
+- **验收**（`tools/ext-v2-test.mjs`，CI 常跑）：拓扑倒序装载+注入 `dep:pong`、缺依赖/成环失败子树、空 permissions 下 submit/cron 双拒而 log 可用、声明放行、stub provider→remote_exec 直调结果/审计/未知 provider 报错、真 cfworker×stub runner（worker.ts 契约）health/run/401/权限拒绝四态。

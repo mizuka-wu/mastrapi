@@ -4,7 +4,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { ModelMessage } from "ai";
 import type { Engine } from "@mastrapi/core";
 import { RouterStore, type RouterMessage } from "./store.ts";
-import { createRouterTools, type ToolAuditEntry } from "./tools.ts";
+import { createRouterTools, type ExecToolBus, type ToolAuditEntry } from "./tools.ts";
 
 const INSTRUCTIONS = `You are mastrapi Router, the front desk of a personal agent system.
 
@@ -14,6 +14,10 @@ Rules:
 - Questions about hosted projects (what a repo does, module responsibilities, "哪个项目做过 X") → wiki_search; answer from hits when the wiki covers it, only submit_task for real work.
 - After submit_task, reply with the ticket id and one line about what happens next.
 - Reply in the user's language (usually Chinese). Be terse. No pleasantries.`;
+
+/** Appended only when worker-type plugins registered exec providers (remote_exec exists). */
+const EXEC_RULES = `
+- Cheap self-contained computation (math, data crunching, transforms, one-off scripted checks) → remote_exec (sandboxed JS, no worker). Never submit_task for those.`;
 
 export interface ChatContext {
   session: string;
@@ -36,6 +40,8 @@ export interface RouterOptions {
   alias?: string;
   maxSteps?: number;
   historyLimit?: number;
+  /** exec providers registered by worker-type ext plugins; remote_exec tool appears only when non-empty */
+  execs?: ExecToolBus;
 }
 
 export class Router {
@@ -65,9 +71,9 @@ export class Router {
     const agent = new Agent({
       id: "mastrapi-router",
       name: "mastrapi-router",
-      instructions: INSTRUCTIONS,
+      instructions: this.opts.execs && this.opts.execs.list().length > 0 ? INSTRUCTIONS + EXEC_RULES : INSTRUCTIONS,
       model: provider(alias),
-      tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit),
+      tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, this.opts.execs),
     });
     const messages: ModelMessage[] = [
       ...this.store.history(ctx.session, this.opts.historyLimit ?? 30).map((m): ModelMessage => ({

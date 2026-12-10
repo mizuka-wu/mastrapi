@@ -10,7 +10,7 @@ import { mountPanel } from "@mastrapi/webview";
 import { Router } from "@mastrapi/router";
 import { ChannelManager } from "@mastrapi/channel";
 import { RepoFs } from "@mastrapi/repofs";
-import { ExtensionHost } from "@mastrapi/ext";
+import { ExecRegistry, ExtensionHost } from "@mastrapi/ext";
 
 const stateDir = resolve(process.env.MASTRAPI_HOME ?? ".mastrapi");
 const gwPath = join(stateDir, "gw.json");
@@ -153,14 +153,16 @@ async function cmdStart(): Promise<void> {
       }
     : undefined;
   const supervisor = new Supervisor(engine, agentDir, Number(process.env.MASTRAPI_SLOTS ?? "4"), { sandbox, aliases: Object.keys(config.aliases) });
+  // worker 型算力槽:插件经 api.exec 注册,Router 侧成 remote_exec 工具
+  const execs = new ExecRegistry();
   const panelRouter = mountPanel(engine);
   const router = config.aliases.router
-    ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router" })
+    ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router", execs })
     : undefined;
   const timeoutMs = Number(process.env.MASTRAPI_WORKER_TIMEOUT_S ?? "900") * 1000;
   // 渠道即插件:kernel 只提供总线,具体协议由 extensions/*.ts 经 api.channel 注册。
   const channels = new ChannelManager({ baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db });
-  const extHost = ExtensionHost.fromConfig({ stateDir, engine, channels });
+  const extHost = ExtensionHost.fromConfig({ stateDir, engine, channels, execs });
 
   engine.onReport = (t) => {
     printReport(t);

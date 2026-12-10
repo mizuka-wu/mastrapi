@@ -9,10 +9,32 @@ export interface ToolAuditEntry {
 }
 
 /**
+ * Structural view of @mastrapi/ext's ExecRegistry — remote-compute providers registered
+ * by worker-type plugins. Narrow on purpose: router stays free of an ext dependency.
+ */
+export interface ExecToolLike {
+  name: string;
+  run(input: { code: string; args?: unknown; timeoutMs?: number }): Promise<{ ok: boolean; output?: string; logs?: string[]; error?: string }>;
+}
+export interface ExecToolBus {
+  list(): { name: string }[];
+  get(name?: string): ExecToolLike | undefined;
+}
+
+/**
  * Router toolset: the router never executes work itself, it dispatches through the engine.
  * `audit` collects every call (with args + result) for the /v1/chat response and event trail.
+ * remote_exec is added only when worker-type plugins have registered exec providers.
+ * 返回统一 Record 类型:条件工具的联合返回在 exactOptionalPropertyTypes 下会膨胀出
+ * `key?: undefined` 臂,mastra ToolsInput 拒收。
  */
-export function createRouterTools(engine: Engine, user: string, channel: string, audit: ToolAuditEntry[]) {
+export function createRouterTools(
+  engine: Engine,
+  user: string,
+  channel: string,
+  audit: ToolAuditEntry[],
+  execs?: ExecToolBus,
+): Record<string, any> {
   const submitTask = createTool({
     id: "submit_task",
     description:
@@ -93,5 +115,34 @@ export function createRouterTools(engine: Engine, user: string, channel: string,
     },
   });
 
+  // 显式两分支:合并成一条会让 remote_exec 带上 undefined 键,mastra ToolsInput 不接受
+  if (execs && execs.list().length > 0) {
+    return { submit_task: submitTask, task_status: taskStatus, wiki_search: wikiSearch, remote_exec: buildRemoteExec(execs, audit) };
+  }
   return { submit_task: submitTask, task_status: taskStatus, wiki_search: wikiSearch };
+}
+
+function buildRemoteExec(execs: ExecToolBus, audit: ToolAuditEntry[]) {
+  const names = execs.list().map((x) => x.name);
+  return createTool({
+    id: "remote_exec",
+    description: `Run a self-contained JS snippet on a remote code-mode sandbox instead of spawning a worker. Use for cheap computation (math, data transforms, format conversion, quick scripted checks) — costs no worker. The code is an async function body; the JSON value in \`args\` is available inside it; return the result.`,
+    inputSchema: z.object({
+      code: z.string().describe("JS function body; may reference \`args\`; must return the result"),
+      args: z.unknown().optional().describe("JSON value passed to the snippet as \`args\`"),
+      provider: z.string().optional().describe(`sandbox provider; default "${names[0]}"`),
+    }),
+    execute: async ({ code, args, provider }) => {
+      let result: unknown;
+      const p = execs.get(provider);
+      if (!p) {
+        result = { error: `no exec provider "${provider ?? "(default)"}"; available: ${execs.list().map((x) => x.name).join(", ") || "none"}` };
+      } else {
+        const r = await p.run({ code, args, timeoutMs: 60_000 });
+        result = r.ok ? { output: r.output, logs: r.logs ?? [] } : { error: r.error, logs: r.logs ?? [] };
+      }
+      audit.push({ tool: "remote_exec", args: { provider, code }, result });
+      return result;
+    },
+  });
 }

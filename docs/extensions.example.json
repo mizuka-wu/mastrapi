@@ -1,9 +1,10 @@
 [
   {
-    "_说明": "复制为 <stateDir>/extensions.json。module 相对仓库根;enabled=false 时不加载。",
+    "_说明": "复制为 <stateDir>/extensions.json。module 相对仓库根;enabled=false 时不加载。v2 声明:permissions=能力白名单(缺省=submit/cron/channel,v1 兼容)、requires=依赖插件名(拓扑装载,依赖方 provides 注入 api.deps)。",
     "module": "extensions/deepwiki.ts",
     "name": "deepwiki",
     "enabled": false,
+    "permissions": ["submit", "cron"],
     "config": {
       "interval_s": 86400,
       "alias": "worker",
@@ -15,19 +16,22 @@
     "module": "extensions/archive.ts",
     "name": "archive",
     "enabled": false,
+    "permissions": ["cron"],
     "config": { "interval_s": 900, "sessions": true }
   },
   {
     "_说明": "console 渠道:出站报告打 daemon stdout(验证用,无入站)。渠道即插件——适配器不再进内核。",
     "module": "extensions/console.ts",
     "name": "console",
-    "enabled": false
+    "enabled": false,
+    "permissions": ["channel"]
   },
   {
     "_说明": "飞书渠道(WebSocket 长连接,无需公网回调)。应用后台:事件订阅=长连接,订阅 im.message.receive_v1,开 im:message + im:message:send_as_bot。users 为 open_id→审计用户名映射。",
     "module": "extensions/feishu.ts",
     "name": "feishu",
     "enabled": false,
+    "permissions": ["channel"],
     "config": {
       "app_id": "fill-me",
       "app_secret": "fill-me",
@@ -40,6 +44,7 @@
     "module": "extensions/qqbot.ts",
     "name": "qqbot",
     "enabled": false,
+    "permissions": ["channel"],
     "config": {
       "app_id": "fill-me",
       "app_secret": "fill-me",
@@ -47,5 +52,13 @@
       "users": { "xxxx-user-openid": "bob" },
       "default_user": "qq-user"
     }
+  },
+  {
+    "_说明": "worker 型算力插件:把 cf/runner(Cloudflare Code Mode)经 api.exec 注册成远程算力,Router 出现 remote_exec 工具(便宜计算不派 worker)。base=runner 地址,token=RUNNER_TOKEN。",
+    "module": "extensions/cfworker.ts",
+    "name": "cfworker",
+    "enabled": false,
+    "permissions": ["exec"],
+    "config": { "base": "http://127.0.0.1:8787", "token": "cf-dev-token" }
   }
 ]

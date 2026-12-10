@@ -1,27 +1,92 @@
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import type { Engine } from "@mastrapi/core";
 
-/** Narrow surface handed to every extension: task submission + crash-safe cron + channels + logging. */
+/**
+ * Extension protocol v2. The v1 surface (submit/cron/channel/onStop/log/stateDir) is
+ * unchanged; v2 layers three declarations on top of it:
+ * - `permissions`: capability whitelist, hard-gated. Every gated api.* member throws when
+ *   undeclared; entries without the field keep the v1 trio (see DEFAULT_PERMISSIONS).
+ * - `requires`: inter-extension dependencies. Entries load in topological order and each
+ *   plugin may export `provides()` whose value is injected into dependents via api.deps.
+ *   Missing dep or cycle fails only the affected entries — everyone else still loads.
+ * - `exec`: worker-type capability slot. A plugin registers a remote-compute provider
+ *   (e.g. the Cloudflare Code Mode runner) and the kernel exposes it to the Router as
+ *   the remote_exec tool. The kernel keeps a registry and nothing else — the capability
+ *   itself is pure plugin code (DESIGN §21 ruling: CF is a plugin, not a kernel tier).
+ */
+
+/** v1 compat: undeclared entries keep the legacy trio; anything newer (exec…) must be declared. */
+const DEFAULT_PERMISSIONS = ["submit", "cron", "channel"];
+
+export interface ExecRunInput {
+  code: string;
+  args?: unknown;
+  timeoutMs?: number;
+}
+
+export interface ExecRunResult {
+  ok: boolean;
+  /** JSON-serialized result of the remote execution, when produced */
+  output?: string;
+  logs?: string[];
+  error?: string;
+}
+
+/** worker-type capability: cheap isolated compute behind a plugin (CF runner, container pool, …). */
+export interface ExecProvider {
+  name: string;
+  health(): Promise<{ ok: boolean; detail?: string }>;
+  run(input: ExecRunInput): Promise<ExecRunResult>;
+}
+
+/**
+ * Kernel-side provider registry. The Router consumes it structurally
+ * (tools.ExecToolBus), so no package dependency points back here.
+ */
+export class ExecRegistry {
+  private readonly providers = new Map<string, ExecProvider>();
+
+  register(provider: ExecProvider): void {
+    if (this.providers.has(provider.name)) throw new Error(`exec provider "${provider.name}" already registered`);
+    this.providers.set(provider.name, provider);
+  }
+
+  /** named provider; without a name the first registered one acts as default. */
+  get(name?: string): ExecProvider | undefined {
+    return name ? this.providers.get(name) : this.providers.values().next().value;
+  }
+
+  list(): { name: string }[] {
+    return [...this.providers.keys()].map((n) => ({ name: n }));
+  }
+}
+
+/** Narrow surface handed to every extension; gated members throw unless declared. */
 export interface ExtApi {
+  /** permission "submit" */
   submit(input: { text: string; user?: string; channel?: string; alias?: string }): { ticketId: string };
   /**
-   * Run `job` every `seconds`. Next-fire time persists in ext_cron, so a daemon
-   * restart never double-fires within one period; overdue jobs run once at boot.
+   * permission "cron". Run `job` every `seconds`. Next-fire time persists in ext_cron,
+   * so a daemon restart never double-fires within one period; overdue jobs run once at boot.
    */
   every(seconds: number, job: () => Promise<void>): void;
   /**
-   * Register an IM transport (channel plugin). The returned ingest pushes inbound
-   * messages into Router chat and answers back through `send`. The plugin owns its
-   * own lifecycle: connect during setup, teardown via onStop.
+   * permission "channel". Register an IM transport (channel plugin). The returned ingest
+   * pushes inbound messages into Router chat and answers back through `send`. The plugin
+   * owns its own lifecycle: connect during setup, teardown via onStop.
    */
   channel(def: { name: string; send(target: string, text: string): Promise<void> }): (e: {
     target: string;
     user: string;
     text: string;
   }) => Promise<void>;
+  /** permission "exec". Register a worker-type remote-compute provider (consumed as Router remote_exec). */
+  exec(provider: ExecProvider): void;
+  /** `provides()` exports of the plugins named in this entry's `requires`, keyed by name. */
+  deps: Record<string, unknown>;
   /** Daemon-shutdown hook; hooks run in reverse order of registration. */
   onStop(fn: () => void | Promise<void>): void;
   log(msg: string): void;
@@ -29,6 +94,7 @@ export interface ExtApi {
 }
 
 export type ExtSetup = (api: ExtApi, config: any) => void | Promise<void>;
+export type ExtProvides = () => unknown | Promise<unknown>;
 
 interface ExtEntry {
   /** Module path relative to daemon cwd (or absolute). Must default-export a setup fn. */
@@ -36,6 +102,10 @@ interface ExtEntry {
   name?: string;
   enabled?: boolean;
   config?: unknown;
+  /** v2: extension names this entry depends on; drives load order and api.deps */
+  requires?: string[];
+  /** v2: declared capability whitelist; absent = v1 trio (submit/cron/channel) */
+  permissions?: string[];
 }
 
 /**
@@ -61,20 +131,34 @@ export class ExtensionHost {
   private readonly stateDir: string;
   private readonly entries: ExtEntry[];
   private readonly channels: ExtChannelBus | undefined;
+  private readonly execs: ExecRegistry | undefined;
+  private readonly services = new Map<string, unknown>();
   private readonly stopHooks: (() => void | Promise<void>)[] = [];
   private seq = 0;
 
-  private constructor(opts: { stateDir: string; engine: Engine; entries: ExtEntry[]; channels?: ExtChannelBus }) {
+  private constructor(opts: {
+    stateDir: string;
+    engine: Engine;
+    entries: ExtEntry[];
+    channels?: ExtChannelBus;
+    execs?: ExecRegistry;
+  }) {
     this.stateDir = opts.stateDir;
     this.engine = opts.engine;
     this.entries = opts.entries;
     this.channels = opts.channels;
+    this.execs = opts.execs;
     this.db = opts.engine.db;
     this.db.exec(`CREATE TABLE IF NOT EXISTS ext_cron(name TEXT PRIMARY KEY, next_ts TEXT NOT NULL)`);
   }
 
   /** Reads <stateDir>/extensions.json; undefined when absent or nothing enabled. */
-  static fromConfig(opts: { stateDir: string; engine: Engine; channels?: ExtChannelBus }): ExtensionHost | undefined {
+  static fromConfig(opts: {
+    stateDir: string;
+    engine: Engine;
+    channels?: ExtChannelBus;
+    execs?: ExecRegistry;
+  }): ExtensionHost | undefined {
     const file = join(opts.stateDir, "extensions.json");
     if (!existsSync(file)) return undefined;
     let entries: ExtEntry[];
@@ -89,20 +173,56 @@ export class ExtensionHost {
     return new ExtensionHost({ ...opts, entries: live });
   }
 
+  /**
+   * Topological load. ensure() walks each entry's `requires` first; any failure (missing
+   * dep, cycle, import/permission throw) fails only that subtree — dependents then fail
+   * as "missing dependency" and the remaining entries still load.
+   */
   async start(): Promise<void> {
+    const byName = new Map<string, ExtEntry>();
+    for (const entry of this.entries) byName.set(entry.name ?? entry.module, entry);
+    const status = new Map<string, "loading" | "ok" | "fail">();
+
+    const ensure = async (name: string): Promise<void> => {
+      const st = status.get(name);
+      if (st === "ok" || st === "fail") return;
+      if (st === "loading") throw new Error(`dependency cycle at "${name}"`);
+      const entry = byName.get(name);
+      if (!entry) throw new Error(`unknown extension "${name}"`);
+      status.set(name, "loading");
+      try {
+        for (const dep of entry.requires ?? []) {
+          if (!byName.has(dep)) throw new Error(`missing dependency "${dep}"`);
+          await ensure(dep);
+        }
+        await this.loadOne(name, entry);
+        status.set(name, "ok");
+      } catch (e) {
+        status.set(name, "fail");
+        throw e;
+      }
+    };
+
     for (const entry of this.entries) {
       const name = entry.name ?? entry.module;
-      const api = this.makeApi(name, entry);
       try {
-        // Plugin loading from a runtime registry: specifier comes from extensions.json, static import impossible.
-        const mod = (await import(pathToFileURL(resolve(this.stateDir, "..", entry.module)).href)) as { default?: ExtSetup };
-        if (typeof mod.default !== "function") throw new Error(`${entry.module} has no default setup export`);
-        await mod.default(api, entry.config ?? {});
-        console.log(`ext ${name}: loaded`);
+        await ensure(name);
       } catch (e) {
         console.error(`ext ${name}: load failed:`, e);
       }
     }
+  }
+
+  private async loadOne(name: string, entry: ExtEntry): Promise<void> {
+    // Plugin loading from a runtime registry: specifier comes from extensions.json, static import impossible.
+    const mod = (await import(pathToFileURL(resolve(this.stateDir, "..", entry.module)).href)) as {
+      default?: ExtSetup;
+      provides?: ExtProvides;
+    };
+    if (typeof mod.default !== "function") throw new Error(`${entry.module} has no default setup export`);
+    await mod.default(this.makeApi(name, entry), entry.config ?? {});
+    if (typeof mod.provides === "function") this.services.set(name, await mod.provides());
+    console.log(`ext ${name}: loaded`);
   }
 
   stop(): void {
@@ -121,8 +241,13 @@ export class ExtensionHost {
 
   private makeApi(name: string, entry: ExtEntry): ExtApi {
     const host = this;
+    const granted = new Set(entry.permissions ?? DEFAULT_PERMISSIONS);
+    const deny = (perm: string): never => {
+      throw new Error(`permission "${perm}" not declared`);
+    };
     return {
       submit(input) {
+        if (!granted.has("submit")) deny("submit");
         const r = host.engine.submit({
           text: input.text,
           user: input.user ?? "cron",
@@ -132,6 +257,7 @@ export class ExtensionHost {
         return { ticketId: r.ticketId };
       },
       every(seconds, job) {
+        if (!granted.has("cron")) deny("cron");
         const jobName = `${name}#${host.seq++}`;
         const arm = (): void => {
           const next = host.nextOf(jobName, seconds);
@@ -157,10 +283,21 @@ export class ExtensionHost {
         }
       },
       channel(def) {
+        if (!granted.has("channel")) deny("channel");
         const bus = host.channels;
         if (!bus) throw new Error(`ext ${name}: channel bus unavailable (daemon bug)`);
         bus.register(def);
         return (e) => bus.ingest(def.name, e.target, e.user, e.text);
+      },
+      exec(provider) {
+        if (!granted.has("exec")) deny("exec");
+        if (!host.execs) throw new Error(`ext ${name}: exec registry unavailable (daemon bug)`);
+        host.execs.register(provider);
+        console.log(`ext ${name}: exec provider "${provider.name}" registered`);
+      },
+      get deps(): Record<string, unknown> {
+        // requires entries are guaranteed loaded (ok status) before setup runs, so services are settled.
+        return Object.fromEntries((entry.requires ?? []).map((r) => [r, host.services.get(r)]));
       },
       onStop(fn) {
         host.stopHooks.push(fn);
