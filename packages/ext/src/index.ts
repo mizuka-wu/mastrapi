@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
@@ -16,6 +17,9 @@ import type { Engine } from "@mastrapi/core";
  *   (e.g. the Cloudflare Code Mode runner) and the kernel exposes it to the Router as
  *   the remote_exec tool. The kernel keeps a registry and nothing else — the capability
  *   itself is pure plugin code (DESIGN §21 ruling: CF is a plugin, not a kernel tier).
+ * - `http`: webhook-style surface. A plugin mounts GET/POST handlers under
+ *   `/v1/ext/<plugin>/<path>` on the daemon port — the inbound lane HTTP-callback
+ *   channels need (webapp control page, Telegram webhook, …).
  */
 
 /** v1 compat: undeclared entries keep the legacy trio; anything newer (exec…) must be declared. */
@@ -64,6 +68,27 @@ export class ExecRegistry {
   }
 }
 
+export type ExtHttpHandler = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean | Promise<boolean>;
+
+/**
+ * Exact-match route table mounted into the daemon admin chain before the panel router
+ * falls through. Paths are namespaced per plugin by api.http (`/v1/ext/<name>/<path>`).
+ */
+export class ExtHttpRegistry {
+  private readonly routes = new Map<string, ExtHttpHandler>();
+
+  register(method: "GET" | "POST", path: string, handler: ExtHttpHandler): void {
+    const key = `${method} ${path}`;
+    if (this.routes.has(key)) throw new Error(`ext http route "${key}" already registered`);
+    this.routes.set(key, handler);
+  }
+
+  async handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+    const h = this.routes.get(`${req.method} ${url.pathname}`);
+    return h ? h(req, res, url) : false;
+  }
+}
+
 /** Narrow surface handed to every extension; gated members throw unless declared. */
 export interface ExtApi {
   /** permission "submit" */
@@ -85,6 +110,12 @@ export interface ExtApi {
   }) => Promise<void>;
   /** permission "exec". Register a worker-type remote-compute provider (consumed as Router remote_exec). */
   exec(provider: ExecProvider): void;
+  /**
+   * permission "http". Mount a handler at `/v1/ext/<this-plugin>/<def.path>` on the daemon
+   * port. Return true once the response is (or will be) written — SSE handlers keep `res`
+   * open and still return true immediately.
+   */
+  http(def: { method: "GET" | "POST"; path: string; handler: ExtHttpHandler }): void;
   /** `provides()` exports of the plugins named in this entry's `requires`, keyed by name. */
   deps: Record<string, unknown>;
   /** Daemon-shutdown hook; hooks run in reverse order of registration. */
@@ -132,6 +163,7 @@ export class ExtensionHost {
   private readonly entries: ExtEntry[];
   private readonly channels: ExtChannelBus | undefined;
   private readonly execs: ExecRegistry | undefined;
+  private readonly http: ExtHttpRegistry | undefined;
   private readonly services = new Map<string, unknown>();
   private readonly stopHooks: (() => void | Promise<void>)[] = [];
   private seq = 0;
@@ -142,12 +174,14 @@ export class ExtensionHost {
     entries: ExtEntry[];
     channels?: ExtChannelBus;
     execs?: ExecRegistry;
+    http?: ExtHttpRegistry;
   }) {
     this.stateDir = opts.stateDir;
     this.engine = opts.engine;
     this.entries = opts.entries;
     this.channels = opts.channels;
     this.execs = opts.execs;
+    this.http = opts.http;
     this.db = opts.engine.db;
     this.db.exec(`CREATE TABLE IF NOT EXISTS ext_cron(name TEXT PRIMARY KEY, next_ts TEXT NOT NULL)`);
   }
@@ -158,6 +192,7 @@ export class ExtensionHost {
     engine: Engine;
     channels?: ExtChannelBus;
     execs?: ExecRegistry;
+    http?: ExtHttpRegistry;
   }): ExtensionHost | undefined {
     const file = join(opts.stateDir, "extensions.json");
     if (!existsSync(file)) return undefined;
@@ -294,6 +329,13 @@ export class ExtensionHost {
         if (!host.execs) throw new Error(`ext ${name}: exec registry unavailable (daemon bug)`);
         host.execs.register(provider);
         console.log(`ext ${name}: exec provider "${provider.name}" registered`);
+      },
+      http(def) {
+        if (!granted.has("http")) deny("http");
+        if (!host.http) throw new Error(`ext ${name}: http registry unavailable (daemon bug)`);
+        const path = `/v1/ext/${name}/${def.path.replace(/^\/+/, "")}`;
+        host.http.register(def.method, path, def.handler);
+        console.log(`ext ${name}: http ${def.method} ${path} mounted`);
       },
       get deps(): Record<string, unknown> {
         // requires entries are guaranteed loaded (ok status) before setup runs, so services are settled.

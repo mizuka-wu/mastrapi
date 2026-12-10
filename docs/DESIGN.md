@@ -485,3 +485,13 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **execProvider**：`ExecRegistry`（内核侧只有这本账——register/get/list，无名 get=首个注册者作默认）。Router 侧 `createRouterTools(...,execs)` 仅在注册表非空时挂出 `remote_exec` 工具（INSTRUCTIONS 同步追加"便宜计算走 remote_exec 不派 worker"一条）；结果统一映射 `{output(JSON string)|logs|error}`，服务端差异（CF 的 `{id,status,logs,result}`）封死在插件里。
 - **cfworker 插件**：`GET /health`、`POST /tasks {code,args}` bearer=RUNNER_TOKEN；装载时探活打日志，运行期失败映射为 `{ok:false,error}`（不抛）。token 是插件 config，不进 gw 计量——runner 本身零模型调用。
 - **验收**（`tools/ext-v2-test.mjs`，CI 常跑）：拓扑倒序装载+注入 `dep:pong`、缺依赖/成环失败子树、空 permissions 下 submit/cron 双拒而 log 可用、声明放行、stub provider→remote_exec 直调结果/审计/未知 provider 报错、真 cfworker×stub runner（worker.ts 契约）health/run/401/权限拒绝四态。
+
+---
+
+## 22. webapp 默认渠道 + ext http 面（2026-12-11 落地）
+
+- **裁定**：控制页自己就是第一个"默认渠道"，且必须走标准渠道面（api.channel + ChannelManager），不开私有后门——入站 `POST /v1/ext/webapp/inbound {session,text}` → `ingest`（归属 `webuser`×`web:<tab>`，工单渠道 `web:<tab>`）；出站对话回复与 `im_notify` 任务报告同走 `send()` → 该 session 的 SSE(`GET /v1/ext/webapp/events?session=`)。页面按 tab 生成 sessionStorage id，报告恰好一次语义与 IM 完全一致。
+- **api.http（v2 新面，权限 `http`）**：插件把 GET/POST 处理器挂到 `/v1/ext/<插件名>/<path>`——webhook 型渠道（Telegram callback、未来的第三方回推）都吃这一口；SSE 处理器写完头即返回 true，长连接归插件自己管（keepalive + req close 清理 + onStop 收尾）。
+- **面板降级路径**：EventSource hello 未到/inbound 非 202 → 自动回落 `/v1/chat` 直连（example 注册表全禁用时面板对话仍可用，CI smoke 形态即如此）。
+- **上游坑（已修+固化）**：admin 路由链 `panelRouter || extHttp.handle || adminRouter`——链中混入 async 段后裸 `||` 会拿 Promise 恒真短路掉后段（实测 `/v1/chat`、`/v1/wiki/*` 全变 404，页面回显 `[object Object]`）；必须逐段 await。CI smoke 的 `POST /v1/chat {} → 400` 探针即该回归的哨兵。ChannelManager 的 error 回显同时加固（对象错误 stringify，不再回显 `[object Object]`）。
+- **验收**（`tools/webapp-channel-test.mjs`，CI 常跑）：真插件×真 ChannelManager×真 HTTP——SSE hello/inbound→回复帧归属断言、notify 报告帧+恰好一次、入站三类 400、未声明 http 权限装载失败路由不存在；浏览器实测面板 `web> 喵喵` 字符串帧。

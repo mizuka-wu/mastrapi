@@ -10,7 +10,7 @@ import { mountPanel } from "@mastrapi/webview";
 import { Router } from "@mastrapi/router";
 import { ChannelManager } from "@mastrapi/channel";
 import { RepoFs } from "@mastrapi/repofs";
-import { ExecRegistry, ExtensionHost } from "@mastrapi/ext";
+import { ExecRegistry, ExtHttpRegistry, ExtensionHost } from "@mastrapi/ext";
 
 const stateDir = resolve(process.env.MASTRAPI_HOME ?? ".mastrapi");
 const gwPath = join(stateDir, "gw.json");
@@ -155,6 +155,8 @@ async function cmdStart(): Promise<void> {
   const supervisor = new Supervisor(engine, agentDir, Number(process.env.MASTRAPI_SLOTS ?? "4"), { sandbox, aliases: Object.keys(config.aliases) });
   // worker 型算力槽:插件经 api.exec 注册,Router 侧成 remote_exec 工具
   const execs = new ExecRegistry();
+  // 插件自有 HTTP 路由(/v1/ext/<plugin>/…):webapp 渠道等 webhook 型接入的入站面
+  const extHttp = new ExtHttpRegistry();
   const panelRouter = mountPanel(engine);
   const router = config.aliases.router
     ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router", execs })
@@ -162,7 +164,7 @@ async function cmdStart(): Promise<void> {
   const timeoutMs = Number(process.env.MASTRAPI_WORKER_TIMEOUT_S ?? "900") * 1000;
   // 渠道即插件:kernel 只提供总线,具体协议由 extensions/*.ts 经 api.channel 注册。
   const channels = new ChannelManager({ baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db });
-  const extHost = ExtensionHost.fromConfig({ stateDir, engine, channels, execs });
+  const extHost = ExtensionHost.fromConfig({ stateDir, engine, channels, execs, http: extHttp });
 
   engine.onReport = (t) => {
     printReport(t);
@@ -195,7 +197,9 @@ async function cmdStart(): Promise<void> {
       return config;
     },
     recordLedger: (rec) => engine.recordLedger(rec),
-    admin: (req, res, url) => panelRouter(req, res, url) || adminRouter(engine, router, req, res, url),
+    // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
+    admin: async (req, res, url) =>
+      panelRouter(req, res, url) || (await extHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url),
   });
   await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
   writeFileSync(pidPath, String(process.pid));

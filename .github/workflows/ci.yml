@@ -24,6 +24,8 @@ jobs:
         run: node tools/repofs-test.mjs
       - name: ext v2 permissions/DI/exec (in-process + stub CF runner)
         run: node tools/ext-v2-test.mjs
+      - name: webapp default channel (SSE inbound/report, exact-once, http gate)
+        run: node tools/webapp-channel-test.mjs
       - name: cf runner e2e (wrangler dev + CLI, local D1/R2)
         run: node tools/cf-runner-test.mjs
 

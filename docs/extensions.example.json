@@ -4,11 +4,19 @@
     "module": "extensions/deepwiki.ts",
     "name": "deepwiki",
     "enabled": false,
-    "permissions": ["submit", "cron"],
+    "permissions": [
+      "submit",
+      "cron"
+    ],
     "config": {
       "interval_s": 86400,
       "alias": "worker",
-      "repos": [{ "name": "pi", "url": "https://github.com/earendil-works/pi" }]
+      "repos": [
+        {
+          "name": "pi",
+          "url": "https://github.com/earendil-works/pi"
+        }
+      ]
     }
   },
   {
@@ -16,26 +24,37 @@
     "module": "extensions/archive.ts",
     "name": "archive",
     "enabled": false,
-    "permissions": ["cron"],
-    "config": { "interval_s": 900, "sessions": true }
+    "permissions": [
+      "cron"
+    ],
+    "config": {
+      "interval_s": 900,
+      "sessions": true
+    }
   },
   {
     "_说明": "console 渠道:出站报告打 daemon stdout(验证用,无入站)。渠道即插件——适配器不再进内核。",
     "module": "extensions/console.ts",
     "name": "console",
     "enabled": false,
-    "permissions": ["channel"]
+    "permissions": [
+      "channel"
+    ]
   },
   {
     "_说明": "飞书渠道(WebSocket 长连接,无需公网回调)。应用后台:事件订阅=长连接,订阅 im.message.receive_v1,开 im:message + im:message:send_as_bot。users 为 open_id→审计用户名映射。",
     "module": "extensions/feishu.ts",
     "name": "feishu",
     "enabled": false,
-    "permissions": ["channel"],
+    "permissions": [
+      "channel"
+    ],
     "config": {
       "app_id": "fill-me",
       "app_secret": "fill-me",
-      "users": { "ou_xxx_open_id": "alice" },
+      "users": {
+        "ou_xxx_open_id": "alice"
+      },
       "default_user": "im-user"
     }
   },
@@ -44,12 +63,16 @@
     "module": "extensions/qqbot.ts",
     "name": "qqbot",
     "enabled": false,
-    "permissions": ["channel"],
+    "permissions": [
+      "channel"
+    ],
     "config": {
       "app_id": "fill-me",
       "app_secret": "fill-me",
       "sandbox": true,
-      "users": { "xxxx-user-openid": "bob" },
+      "users": {
+        "xxxx-user-openid": "bob"
+      },
       "default_user": "qq-user"
     }
   },
@@ -58,7 +81,25 @@
     "module": "extensions/cfworker.ts",
     "name": "cfworker",
     "enabled": false,
-    "permissions": ["exec"],
-    "config": { "base": "http://127.0.0.1:8787", "token": "cf-dev-token" }
+    "permissions": [
+      "exec"
+    ],
+    "config": {
+      "base": "http://127.0.0.1:8787",
+      "token": "cf-dev-token"
+    }
+  },
+  {
+    "_说明": "默认 webapp 渠道:控制页即渠道(api.channel 'web'+api.http 两条路由)。页面 EventSource+inbound 走标准渠道面,插件禁用时页面自动回退 /v1/chat 直连。",
+    "module": "extensions/webapp.ts",
+    "name": "webapp",
+    "enabled": false,
+    "permissions": [
+      "channel",
+      "http"
+    ],
+    "config": {
+      "user": "webuser"
+    }
   }
 ]

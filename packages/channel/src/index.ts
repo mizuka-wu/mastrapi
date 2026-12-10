@@ -47,8 +47,9 @@ export class ChannelManager implements ChannelBus {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ message: text, session: channel, user, channel }),
       });
-      const data = (await res.json()) as { reply?: string; error?: string };
-      reply = data.reply ?? data.error ?? `(网关无响应 ${res.status})`;
+      const data = (await res.json()) as { reply?: string; error?: string | { message?: string } };
+      const errText = typeof data.error === "string" ? data.error : data.error ? JSON.stringify(data.error) : undefined;
+      reply = data.reply ?? errText ?? `(网关无响应 ${res.status})`;
     } catch (e) {
       reply = `(对话通道故障: ${String(e)})`;
     }

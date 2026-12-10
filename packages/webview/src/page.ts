@@ -184,6 +184,9 @@ function refresh() {
     .catch(function () {});
 }
 var chatBusy = false;
+var webAlive = false;
+var tabId = sessionStorage.getItem("mastrapiTab");
+if (!tabId) { tabId = "w" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36); sessionStorage.setItem("mastrapiTab", tabId); }
 function chatLine(cls, txt) {
   var d = document.createElement("div");
   d.className = cls;
@@ -191,17 +194,21 @@ function chatLine(cls, txt) {
   $("chatlog").appendChild(d);
   $("chatlog").scrollTop = $("chatlog").scrollHeight;
 }
-$("chatform").onsubmit = function (ev) {
-  ev.preventDefault();
-  var msg = $("chatin").value.trim();
-  if (!msg || chatBusy) { return; }
-  chatBusy = true;
-  $("chatin").value = "";
-  chatLine("u", "你> " + msg);
+// webapp 渠道(webapp 插件在线时):入站 POST /v1/ext/webapp/inbound,回复与任务报告经 SSE 回推。
+try {
+  var webES = new EventSource("/v1/ext/webapp/events?session=" + tabId);
+  webES.onmessage = function (ev) {
+    webAlive = true;
+    var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+    if (m.kind === "message") { chatLine("a", "web> " + m.text); chatBusy = false; refresh(); }
+  };
+  webES.onerror = function () { webAlive = false; };
+} catch (e) { /* 无 EventSource:走直连 */ }
+function chatSync(msg) {
   fetch("/v1/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ message: msg, session: "panel", user: "panel", channel: "web" })
+    body: JSON.stringify({ message: msg, session: tabId, user: "panel", channel: "web" })
   })
     .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
     .then(function (x) {
@@ -214,6 +221,25 @@ $("chatform").onsubmit = function (ev) {
     })
     .catch(function (e) { chatLine("e", "错误: " + e); })
     .then(function () { chatBusy = false; refresh(); });
+}
+$("chatform").onsubmit = function (ev) {
+  ev.preventDefault();
+  var msg = $("chatin").value.trim();
+  if (!msg || chatBusy) { return; }
+  chatBusy = true;
+  $("chatin").value = "";
+  chatLine("u", "你> " + msg);
+  if (!webAlive) { chatSync(msg); return; }
+  fetch("/v1/ext/webapp/inbound", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ session: tabId, text: msg })
+  })
+    .then(function (r) {
+      if (r.status === 202) { chatBusy = false; return; }
+      webAlive = false; chatSync(msg);
+    })
+    .catch(function () { webAlive = false; chatSync(msg); });
 };
 function wShowPage(repo, path) {
   fetch("/v1/wiki/page?repo=" + encodeURIComponent(repo) + "&path=" + encodeURIComponent(path))
