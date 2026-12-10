@@ -33,8 +33,8 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 - `packages/modelgw`：OpenAI 兼容网关，内部走 **Vercel AI SDK**（`ai` + `@ai-sdk/openai-compatible` / `@ai-sdk/anthropic`）。alias→provider 注册表，wire↔SDK 双向转换（含 tools/tool_calls/流式 usage），计量唯一收口。上游是谁无所谓——magpie 只是众多 provider 之一
 - `packages/kernel`：pi 子进程池（slot 并发、超时、归因注入、agentdir 物化）+ **L1 沙箱执行**：`--sandbox` 任务在 [microsoft/quicksand](https://github.com/microsoft/quicksand) 硬件隔离 VM 里跑 pi（HVF 加速，热启动 ~0.3s；deny_all 网络仅端口转发到自家网关；工单目录 9p 挂载——session/产物直接落宿主，resume/归档/计量与宿主 worker 完全同构）
 - `packages/router`：Router 对话层（**Mastra Agent** + tools 分派 Engine；会话历史存 `router_message` 表；`@mastra/core` posthog 遥测默认关闭）
-- `packages/ext`：extension 装载体系（`extensions.json` 注册表 + 运行时动态装载；插件只拿窄接口 `ExtApi`——`submit` 派单/`every` 崩溃安全 cron/`log`；内置插件两件：`extensions/deepwiki.ts`（cron+git：定期 clone/pull → worker 生成中文 wiki）、`extensions/archive.ts`（agent-git 会话归档：ticket/Router 对话/域事件/用量/pi 会话树按游标增量导出，git commit 成审计历史，可配 remote 推送）
-- `packages/channel`：IM 渠道层（飞书 **WebSocket 长连接**适配器——无需公网回调地址；console 渠道供验证；ticket 渠道形如 `feishu:<chat_id>`，完成报告经 `im_notify` 恰好一次回推原会话）
+- `packages/ext`：extension 装载体系（`extensions.json` 注册表 + 运行时动态装载；插件只拿窄接口 `ExtApi`——`submit` 派单/`every` 崩溃安全 cron/`channel` 渠道注册/`onStop` 关停钩子/`log`；内置插件三件·含渠道：`extensions/deepwiki.ts`（cron+git：定期 clone/pull → worker 生成中文 wiki）、`extensions/archive.ts`（agent-git 会话归档：ticket/Router 对话/域事件/用量/pi 会话树按游标增量导出，git commit 成审计历史，可配 remote 推送）、`extensions/console.ts`/`feishu.ts`/`qqbot.ts`（渠道插件，见下））
+- `packages/channel`：IM 渠道内核 = 纯总线（适配器注册表 + 回推路由；渠道即插件——console/飞书/QQ 机器人等协议全在 `extensions/*.ts` 经 `api.channel` 注册；ticket 渠道形如 `<adapter>:<target>`，完成报告经 `im_notify` 恰好一次回推原会话）
 - `packages/cli`：`mastrapi start|stop|submit|chat|ls|show|usage`
 - `packages/webview`：`/panel` 控制页（自包含单页 + SSE 事件流，零外部资源）
 
@@ -64,7 +64,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **M1** 无界面核心环：submit→worker→report、token 台账、stage 耗时、崩溃恢复（重放恰好一次）、并发 slot、长任务超时
 - [x] **M2a** 控制页 `/panel`（任务流转/逐段耗时/token/SSE 实时）、ModelGW 换装 Vercel AI SDK 多 provider、GitHub Actions CI（typecheck + 无网上游 smoke）
 - [x] **M2b** pi 会话续跑（崩溃后 `--session` 恢复原会话树继续干，非裸重放）、daemon 退出回收全部 pi 子进程、定价表（`cost_per_1k_in/out` → ledger 实测 cost 精确对账）
-- [x] **M3b 渠道层**：`cp docs/channels.example.json .mastrapi/channels.json` 填飞书 `app_id/app_secret` 即接入（应用后台需把事件订阅切到"长连接"、订阅 `im.message.receive_v1`、开 `im:message` 读写权限）；入站消息→Router 对话→回复到原会话；后台任务完成自动回推；用量按 `feishu:<chat_id>` 会话粒度入账
+- [x] **M3b 渠道（渠道即插件）**：`cp docs/extensions.example.json .mastrapi/extensions.json` 填 `app_id/app_secret` 即接入——首选 **QQ 机器人**（`extensions/qqbot.ts`：官方 OpenAPI v2 私聊+群@，网关 WebSocket 心跳/断线重连/Invalid Session 重鉴权，60min 内挂 `msg_id` 被动回复，支持沙箱域与 mock 域）；飞书长连接同构可用（`extensions/feishu.ts`）；入站消息→Router 对话→回复到原会话；后台任务完成自动回推；用量按 `<adapter>:<target>` 会话粒度入账；协议验收见 `tools/qqbot-mock-test.mjs`（回环 mock 网关+REST，CI 常跑）
 - [x] **M3a** Router 对话层：`POST /v1/chat` + `mastrapi chat` + panel 聊天框；Mastra Agent（`@mastra/core`）挂 `submit_task`/`task_status` 工具分派 Engine（只分派不执行）；Router 自身模型调用走自家网关（`purpose=router` 入台账）；会话历史 `router_message` 表可审计
 - [x] **M3c extension 体系**：`cp docs/extensions.example.json .mastrapi/extensions.json` 启用即用；插件 = default-export `setup(api,config)`，窄接口 `ExtApi`（`submit`/`every`/`log`/`stateDir`）；cron 下次触发时刻持久化在 `ext_cron` 表——重启不重复触发、逾期补跑一次；内置 `extensions/deepwiki.ts`（clone/pull + wiki 生成派单，渠道 `cron:deepwiki` 审计）与 `extensions/archive.ts`（agent-git 会话归档，见 DESIGN §17）
 - [x] **M3e 沙箱执行**：`MASTRAPI_SANDBOX=1` + `submit --sandbox` 即走 VM(一次性构建镜像:`pip install 'quick-sandbox[alpine]'` + node 镜像装 pi 同版本 + save);实测 9.7s ready,uname 为 guest Linux,文件经 9p 落宿主,ledger 归因不变,daemon 重启无 QEMU 残留

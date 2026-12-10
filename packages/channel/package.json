@@ -4,7 +4,6 @@
   "type": "module",
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
-    "@larksuiteoapi/node-sdk": "^1.50.0",
     "@mastrapi/core": "workspace:*"
   }
 }

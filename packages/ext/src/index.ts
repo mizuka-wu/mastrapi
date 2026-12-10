@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import type { Engine } from "@mastrapi/core";
 
-/** Narrow surface handed to every extension: task submission + crash-safe cron + logging. */
+/** Narrow surface handed to every extension: task submission + crash-safe cron + channels + logging. */
 export interface ExtApi {
   submit(input: { text: string; user?: string; channel?: string; alias?: string }): { ticketId: string };
   /**
@@ -12,6 +12,18 @@ export interface ExtApi {
    * restart never double-fires within one period; overdue jobs run once at boot.
    */
   every(seconds: number, job: () => Promise<void>): void;
+  /**
+   * Register an IM transport (channel plugin). The returned ingest pushes inbound
+   * messages into Router chat and answers back through `send`. The plugin owns its
+   * own lifecycle: connect during setup, teardown via onStop.
+   */
+  channel(def: { name: string; send(target: string, text: string): Promise<void> }): (e: {
+    target: string;
+    user: string;
+    text: string;
+  }) => Promise<void>;
+  /** Daemon-shutdown hook; hooks run in reverse order of registration. */
+  onStop(fn: () => void | Promise<void>): void;
   log(msg: string): void;
   stateDir: string;
 }
@@ -24,6 +36,15 @@ interface ExtEntry {
   name?: string;
   enabled?: boolean;
   config?: unknown;
+}
+
+/**
+ * Kernel surface the host needs for api.channel — @mastrapi/channel's ChannelManager
+ * satisfies it structurally; typing it narrowly keeps ext free of a channel dependency.
+ */
+export interface ExtChannelBus {
+  register(adapter: { name: string; send(target: string, text: string): Promise<void> }): void;
+  ingest(adapterName: string, target: string, user: string, text: string): Promise<void>;
 }
 
 /** setTimeout caps at ~24.8d; re-arm chained for longer intervals. */
@@ -39,18 +60,21 @@ export class ExtensionHost {
   private readonly engine: Engine;
   private readonly stateDir: string;
   private readonly entries: ExtEntry[];
+  private readonly channels: ExtChannelBus | undefined;
+  private readonly stopHooks: (() => void | Promise<void>)[] = [];
   private seq = 0;
 
-  private constructor(opts: { stateDir: string; engine: Engine; entries: ExtEntry[] }) {
+  private constructor(opts: { stateDir: string; engine: Engine; entries: ExtEntry[]; channels?: ExtChannelBus }) {
     this.stateDir = opts.stateDir;
     this.engine = opts.engine;
     this.entries = opts.entries;
+    this.channels = opts.channels;
     this.db = opts.engine.db;
     this.db.exec(`CREATE TABLE IF NOT EXISTS ext_cron(name TEXT PRIMARY KEY, next_ts TEXT NOT NULL)`);
   }
 
   /** Reads <stateDir>/extensions.json; undefined when absent or nothing enabled. */
-  static fromConfig(opts: { stateDir: string; engine: Engine }): ExtensionHost | undefined {
+  static fromConfig(opts: { stateDir: string; engine: Engine; channels?: ExtChannelBus }): ExtensionHost | undefined {
     const file = join(opts.stateDir, "extensions.json");
     if (!existsSync(file)) return undefined;
     let entries: ExtEntry[];
@@ -84,6 +108,15 @@ export class ExtensionHost {
   stop(): void {
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
+    // Reverse order: later plugins may depend on earlier ones (e.g. channel bus consumers).
+    for (const fn of this.stopHooks.reverse()) {
+      try {
+        void Promise.resolve(fn()).catch((e) => console.error("ext onStop hook failed:", e));
+      } catch (e) {
+        console.error("ext onStop hook failed:", e);
+      }
+    }
+    this.stopHooks.length = 0;
   }
 
   private makeApi(name: string, entry: ExtEntry): ExtApi {
@@ -122,6 +155,15 @@ export class ExtensionHost {
         } else {
           arm(); // persisted next_ts governs; restart never re-fires within one period
         }
+      },
+      channel(def) {
+        const bus = host.channels;
+        if (!bus) throw new Error(`ext ${name}: channel bus unavailable (daemon bug)`);
+        bus.register(def);
+        return (e) => bus.ingest(def.name, e.target, e.user, e.text);
+      },
+      onStop(fn) {
+        host.stopHooks.push(fn);
       },
       log(msg) {
         console.log(`[ext:${name}] ${msg}`);

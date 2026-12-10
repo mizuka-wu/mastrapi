@@ -16,5 +16,36 @@
     "name": "archive",
     "enabled": false,
     "config": { "interval_s": 900, "sessions": true }
+  },
+  {
+    "_说明": "console 渠道:出站报告打 daemon stdout(验证用,无入站)。渠道即插件——适配器不再进内核。",
+    "module": "extensions/console.ts",
+    "name": "console",
+    "enabled": false
+  },
+  {
+    "_说明": "飞书渠道(WebSocket 长连接,无需公网回调)。应用后台:事件订阅=长连接,订阅 im.message.receive_v1,开 im:message + im:message:send_as_bot。users 为 open_id→审计用户名映射。",
+    "module": "extensions/feishu.ts",
+    "name": "feishu",
+    "enabled": false,
+    "config": {
+      "app_id": "fill-me",
+      "app_secret": "fill-me",
+      "users": { "ou_xxx_open_id": "alice" },
+      "default_user": "im-user"
+    }
+  },
+  {
+    "_说明": "QQ 机器人渠道(OpenAPI v2 私聊+群@,网关 WebSocket)。QQ 开放平台建机器人拿 app_id/app_secret;sandbox=true 走沙箱域名;api_base/ws_url/token_url 可指本地 mock(CI 协议测试)。users 为 user_openid→审计用户名映射。",
+    "module": "extensions/qqbot.ts",
+    "name": "qqbot",
+    "enabled": false,
+    "config": {
+      "app_id": "fill-me",
+      "app_secret": "fill-me",
+      "sandbox": true,
+      "users": { "xxxx-user-openid": "bob" },
+      "default_user": "qq-user"
+    }
   }
 ]

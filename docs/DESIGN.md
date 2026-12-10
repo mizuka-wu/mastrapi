@@ -399,11 +399,12 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ## 15. M3b 渠道层（2026-12-10 落地）
 
-- **形态**：`packages/channel` = ChannelManager(适配器注册表 + 回推路由) + ChannelAdapter 接口(`start/stop/send(target,text)`)。入站回调统一走 `ingest(adapter,target,user,text)` → 本进程 `POST /v1/chat`——渠道与 Router 之间只有一根 HTTP 内环,加新渠道不碰 daemon 内核。
+- **形态（渠道即插件,2026-12-10 改判）**：`packages/channel` 的 ChannelManager 退化为纯总线——`register/ingest/notify` + `im_notify` 幂等占位,零内置适配器、零 channels.json。协议实现(console/feishu/qqbot)全在 `extensions/*.ts`,经 `api.channel({name,send})` 注册拿回 `ingest({target,user,text})`,生命周期(连接/重连/断开)归插件自己(daemon 退出走 `api.onStop` 逆序钩子)。裁定依据:渠道=协议转换器,与 deepwiki 同属"primitives 拼装"的 DSH 插件哲学;展示是渠道的事,内核只要有标准收发面。入站仍走本进程 `POST /v1/chat`——渠道与 Router 之间只有一根 HTTP 内环。
 - **归属即字符串**：ticket.channel 采用 `"<adapter>:<target>"`(如 `feishu:oc_xxx`)。零 schema 改动,审计粒度直达会话级:用量台账、panel 表、notify 路由都从这一个字段派生。Router 会话 id 同值(`feishu:oc_xxx`),多轮记忆天然按聊天窗口隔离。
 - **飞书选型**:WebSocket 长连接(`@larksuiteoapi/node-sdk` WSClient)——家庭/内网 daemon 无公网回调地址即可收事件;回复优先 `im.message.reply` 挂回原消息,无上下文时退化为 `im.message.create(chat_id)`。open_id→用户名映射表放渠道配置,审计用户名与 IM 账号解耦。
 - **回推恰好一次**:`deliver_report` effect 触发 `notify()` → `im_notify(ticket_id PRIMARY KEY)` INSERT OR IGNORE 先占位再发送;发送失败删占位,后续事件可重试。崩溃重放 report 时占位仍在,不会重复轰炸 IM。
-- **边界**:入站仅 text 消息、只认 sender_type=user、剥 @ 提及;富文本/图片留待扩展。`channels.json` 缺失或全禁用 → daemon 无渠道运行(CI 即此路径)。
+- **QQ 机器人**(首选渠道):官方 OpenAPI v2——token(`bots.qq.com/app/getAppAccessToken`,提前 5min 刷新、401 弃缓存重试)、网关 WS(Hello→心跳/Identify(intents=1<<25, shard [0,1])→READY;op7 重连/op9 Invalid Session 清 token 重鉴权;指数退避 1s→60s)、私聊 `c2c:<user_openid>`/群@ `group:<group_openid>`。出站 55min 窗口内挂 `msg_id`+递增 `msg_seq` 被动回复、长文 1800 字切块,超窗转主动端点。`token_url/api_base/ws_url` 全部可覆写→CI 用回环 mock(`tools/qqbot-mock-test.mjs`:手写 RFC6455 最小子集服务器)跑完整协议链,无需真实账号。
+- **边界**:入站仅 text 消息、只认 sender_type=user、剥 @ 提及;富文本/图片留待扩展。extensions.json 缺失或全禁用 → daemon 无渠道运行(CI 即此路径)。`@larksuiteoapi/node-sdk` 挪为仓库根 devDep——extensions/ 下模块按 node 解析规则从根 node_modules 取运行时依赖,渠道插件本体零内核 import(仅 type-only)。
 
 ---
 
@@ -411,7 +412,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 - **哲学**（同 DSH）:系统能力=可组合积木,cron/git/派单都是内核原语,插件自己拼装——`extensions/deepwiki.ts` 没有任何"deepwiki 内核",它就是 `api.every` + `git clone` + `api.submit` 的 60 行组合。
 - **装载**:`<stateDir>/extensions.json` 注册表 → daemon 启动逐个 `import()`(运行时选择路径,静态导入不可能),default export `setup(api,config)`。加载失败只 log,不拖垮 daemon。
-- **窄接口**:`ExtApi = { submit, every, log, stateDir }`。插件拿不到引擎内部句柄——所有副作用都必须过 Engine 正门(台账/stage/审计天然全覆盖),这是"数字员工也要打卡"的强制点。
+- **窄接口**:`ExtApi = { submit, every, channel, onStop, log, stateDir }`。插件拿不到引擎内部句柄——所有副作用都必须过 Engine 正门(台账/stage/审计天然全覆盖),这是"数字员工也要打卡"的强制点;`channel` 把渠道插件接到 ChannelManager 总线(结构类型 ExtChannelBus,ext 包不依赖 channel 包),`onStop` 注册 daemon 退出钩子(逆序执行)。
 - **崩溃安全 cron**:`ext_cron(name PK, next_ts)` 每次触发后写下次时刻;重启读回,未到期不触发(不重复),逾期补跑一次。timer 超 24.8d 分链重挂。job 抛错记录后照常排下次,不热循环。
 - **归属**:插件派单默认 `user=cron, channel=cron:<插件名>`——cron 消耗/任务在 panel 与 IM 渠道同一套归属体系里,无需特判。
 

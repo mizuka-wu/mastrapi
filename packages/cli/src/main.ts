@@ -134,12 +134,13 @@ async function cmdStart(): Promise<void> {
     ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router" })
     : undefined;
   const timeoutMs = Number(process.env.MASTRAPI_WORKER_TIMEOUT_S ?? "900") * 1000;
-  const channels = ChannelManager.fromConfig({ stateDir, baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db });
-  const extHost = ExtensionHost.fromConfig({ stateDir, engine });
+  // 渠道即插件:kernel 只提供总线,具体协议由 extensions/*.ts 经 api.channel 注册。
+  const channels = new ChannelManager({ baseUrl: `http://127.0.0.1:${config.port}/v1`, db: engine.db });
+  const extHost = ExtensionHost.fromConfig({ stateDir, engine, channels });
 
   engine.onReport = (t) => {
     printReport(t);
-    channels?.notify(t);
+    channels.notify(t);
   };
   engine.on("launch_worker", async (p) => {
     const assignment = engine.getAssignment(String(p.assignmentId));
@@ -172,12 +173,10 @@ async function cmdStart(): Promise<void> {
   await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
   writeFileSync(pidPath, String(process.pid));
   console.log(`mastrapi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
-  if (channels) void channels.start();
   if (extHost) void extHost.start();
 
   const shutdown = (): void => {
     extHost?.stop();
-    channels?.stop();
     void supervisor.shutdown().finally(() => {
       engine.stopLoop();
       server.close();
