@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -91,7 +92,7 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       return true;
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-    const r = engine.submit({ text, user: str(raw.user), channel: str(raw.channel), alias: str(raw.alias) });
+    const r = engine.submit({ text, user: str(raw.user), channel: str(raw.channel), alias: str(raw.alias), envTier: raw.envTier === "l1" ? "l1" : undefined });
     sendJson(res, 201, { ok: true, ...r });
     return true;
   }
@@ -119,7 +120,15 @@ async function cmdStart(): Promise<void> {
   const engine = new Engine(stateDir);
   let config: GwConfig = ensureGwConfig(gwPath);
   const agentDir = materializeAgentDir(stateDir, config.port, Object.keys(config.aliases));
-  const supervisor = new Supervisor(engine, agentDir, Number(process.env.MASTRAPI_SLOTS ?? "4"));
+  const sandbox = process.env.MASTRAPI_SANDBOX
+    ? {
+        venvPy: process.env.MASTRAPI_QS_PY ?? join(homedir(), ".local/share/mastrapi/qs-venv/bin/python"),
+        image: process.env.MASTRAPI_QS_IMAGE ?? join(homedir(), ".local/share/mastrapi/qs-workspace/mastrapi-worker-v3"),
+        workspace: process.env.MASTRAPI_QS_WS ?? join(homedir(), ".local/share/mastrapi/qs-workspace"),
+        gwPort: config.port,
+      }
+    : undefined;
+  const supervisor = new Supervisor(engine, agentDir, Number(process.env.MASTRAPI_SLOTS ?? "4"), { sandbox, aliases: Object.keys(config.aliases) });
   const panelRouter = mountPanel(engine);
   const router = config.aliases.router
     ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router" })
@@ -145,6 +154,7 @@ async function cmdStart(): Promise<void> {
       alias: ticket.model_alias,
       prompt: workerPrompt(ticket.brief, ticket.id),
       timeoutMs,
+      envTier: ticket.env_tier === "l1" ? "l1" : "l0",
     });
   });
 
@@ -213,7 +223,7 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
   const res = await fetch(`http://127.0.0.1:${port}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias }),
+    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, envTier: flags.sandbox ? "l1" : undefined }),
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {

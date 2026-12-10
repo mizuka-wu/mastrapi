@@ -420,3 +420,13 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - 插件形态验证:归档完全不做进内核——它就是 `every` + `node:sqlite`(readOnly) + `git` 的拼装,与内核唯一耦合是主库表结构(只读)。归档器崩溃/写坏对 daemon 零影响。
 - 布局:`archive/{tickets/<id>.json(含 stage_history),router/<session>.jsonl,events/day-*.jsonl,usage/day-*.jsonl,sessions/<tkt>/*.jsonl}`;pi 会话树原样入档,git 历史=可回放审计历史,`git log` 天然形成不可自欺的时间线。
 - 游标:`archive-cursor.json{event_rowid,usage_rowid,ts}` 单调推进;ticket 按 updated_ts 重写快照(改一次提一次 diff),对话按 (session,seq) 幂等合并,会话树按文件大小变化复制。
+
+## 18. M3e 沙箱执行层(quicksand,2026-12-10)
+
+- **形态**:L0=宿主直跑(现状,可信任务);L1=quicksand VM(不可信任务)。`ticket.env_tier` 已有字段变路由键,supervisor 一处分支。
+- **协议零复刻**:pi `RpcClient` 固定 `spawn("node",[cliPath,...args])`——把 `cliPath` 指向 `sandbox-launcher.mjs` 透明 stdio 包装器,launcher 再 spawn python 驱动,JSONL RPC 直进 VM 内 `rpc-entry`。宿主侧 onEvent/promptAndWait/set_model 全部原样可用,崩溃续跑(`--session`)同样穿过。
+- **VM 姿势**:`NetworkPolicy.deny_all()`(默认)+ `Forward(Guest(3470),Host(3470))`——worker 唯一网络出口是自家 ModelGW(计量的唯一收口保持成立);工单目录 9p 挂 `/work`,session/`.agentdir`/产物都在其中,宿主侧 resume 与 agent-git 归档零改动。guest agentdir 由同一生成器写 `10.0.2.101` baseUrl 变体。
+- **镜像即依赖锁定**:node:23-slim + `npm i -g pi@<与宿主同版本>` + git → quicksand `save`(如 `mastrapi-worker-v3`);运行期 VM 永不装包,升级=重建 save。
+- **生命周期**:driver SIGTERM→cancel→`finally sandbox.stop()`,launcher 转发信号;daemon shutdown 经 RpcClient.stop 杀 launcher,链路无孤儿(实测 pgrep qemu 空)。
+- **上游坑**:`NetworkPolicy.public()` 在 macOS(quick-sandbox 0.17.0/net 0.1.0)下被自家 fake-IP 拦(`blocked private/reserved IP`)——建像期临时用 `Egress.allow(domains, cidrs=["198.18.0.0/15","PUBLIC"])` 绕过;运行期 deny_all 不受影响。
+- **边界**:L1 无 pi RPC 之外的入站;VM 内存/CPU 配额来自 config;9p IO 略慢于本地(virtio 级,可接受);`sessions` 归档对 VM 产物同样有效(文件本就落宿主)。

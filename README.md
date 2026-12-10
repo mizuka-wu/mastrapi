@@ -31,7 +31,7 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 
 - `packages/core`：Engine、域表（trigger/ticket/assignment/stage_history/effects/usage_ledger/domain_events），`node:sqlite`
 - `packages/modelgw`：OpenAI 兼容网关，内部走 **Vercel AI SDK**（`ai` + `@ai-sdk/openai-compatible` / `@ai-sdk/anthropic`）。alias→provider 注册表，wire↔SDK 双向转换（含 tools/tool_calls/流式 usage），计量唯一收口。上游是谁无所谓——magpie 只是众多 provider 之一
-- `packages/kernel`：pi 子进程池（slot 并发、超时、归因注入、agentdir 物化）
+- `packages/kernel`：pi 子进程池（slot 并发、超时、归因注入、agentdir 物化）+ **L1 沙箱执行**：`--sandbox` 任务在 [microsoft/quicksand](https://github.com/microsoft/quicksand) 硬件隔离 VM 里跑 pi（HVF 加速，热启动 ~0.3s；deny_all 网络仅端口转发到自家网关；工单目录 9p 挂载——session/产物直接落宿主，resume/归档/计量与宿主 worker 完全同构）
 - `packages/router`：Router 对话层（**Mastra Agent** + tools 分派 Engine；会话历史存 `router_message` 表；`@mastra/core` posthog 遥测默认关闭）
 - `packages/ext`：extension 装载体系（`extensions.json` 注册表 + 运行时动态装载；插件只拿窄接口 `ExtApi`——`submit` 派单/`every` 崩溃安全 cron/`log`；内置插件两件：`extensions/deepwiki.ts`（cron+git：定期 clone/pull → worker 生成中文 wiki）、`extensions/archive.ts`（agent-git 会话归档：ticket/Router 对话/域事件/用量/pi 会话树按游标增量导出，git commit 成审计历史，可配 remote 推送）
 - `packages/channel`：IM 渠道层（飞书 **WebSocket 长连接**适配器——无需公网回调地址；console 渠道供验证；ticket 渠道形如 `feishu:<chat_id>`，完成报告经 `im_notify` 恰好一次回推原会话）
@@ -51,6 +51,7 @@ node packages/cli/src/main.ts start        # daemon：网关 :3470 + Engine + Su
 # 另开终端
 node packages/cli/src/main.ts chat "帮我写一个带类型注解的 LRU 缓存，要有测试" --session s1   # Router 对话→自动分派任务
 node packages/cli/src/main.ts submit "写一个带类型注解的 LRU 缓存并自测" --user me --channel cli --alias worker
+node packages/cli/src/main.ts submit "不可信任务：跑这段脚本" --user me --channel cli --sandbox   # L1：quicksand 硬件隔离 VM（需 MASTRAPI_SANDBOX=1）
 node packages/cli/src/main.ts ls
 node packages/cli/src/main.ts show tkt_xxx   # stage 时间线 + 逐段耗时 + token 汇总 + 报告
 node packages/cli/src/main.ts usage          # user×channel×purpose×class×transport 台账
@@ -66,7 +67,8 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **M3b 渠道层**：`cp docs/channels.example.json .mastrapi/channels.json` 填飞书 `app_id/app_secret` 即接入（应用后台需把事件订阅切到"长连接"、订阅 `im.message.receive_v1`、开 `im:message` 读写权限）；入站消息→Router 对话→回复到原会话；后台任务完成自动回推；用量按 `feishu:<chat_id>` 会话粒度入账
 - [x] **M3a** Router 对话层：`POST /v1/chat` + `mastrapi chat` + panel 聊天框；Mastra Agent（`@mastra/core`）挂 `submit_task`/`task_status` 工具分派 Engine（只分派不执行）；Router 自身模型调用走自家网关（`purpose=router` 入台账）；会话历史 `router_message` 表可审计
 - [x] **M3c extension 体系**：`cp docs/extensions.example.json .mastrapi/extensions.json` 启用即用；插件 = default-export `setup(api,config)`，窄接口 `ExtApi`（`submit`/`every`/`log`/`stateDir`）；cron 下次触发时刻持久化在 `ext_cron` 表——重启不重复触发、逾期补跑一次；内置 `extensions/deepwiki.ts`（clone/pull + wiki 生成派单，渠道 `cron:deepwiki` 审计）与 `extensions/archive.ts`（agent-git 会话归档，见 DESIGN §17）
-- [ ] **M3c+** Telegram 等更多渠道、quicksand 沙箱、Cloudflare Workers 远程执行、GitButler 虚拟分支、插件依赖注入/权限声明
+- [x] **M3e 沙箱执行**：`MASTRAPI_SANDBOX=1` + `submit --sandbox` 即走 VM(一次性构建镜像:`pip install 'quick-sandbox[alpine]'` + node 镜像装 pi 同版本 + save);实测 9.7s ready,uname 为 guest Linux,文件经 9p 落宿主,ledger 归因不变,daemon 重启无 QEMU 残留
+- [ ] **M3c+** Telegram 等更多渠道、Cloudflare Workers 远程执行、GitButler 虚拟分支、插件依赖注入/权限声明
 
 ## License
 

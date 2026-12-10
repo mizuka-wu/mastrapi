@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { BusyError, type Engine } from "@mastrapi/core";
+import { writeAgentDir } from "./agentdir.ts";
+import { sandboxLauncherPath, sandboxSpec, type SandboxConfig } from "./sandbox.ts";
 
 function piCliPath(): string {
   // package exports "./rpc-entry" → dist/bundle/rpc-entry.js, the spawn target for RPC children
@@ -37,6 +39,8 @@ export interface WorkerSpec {
   alias: string;
   prompt: string;
   timeoutMs: number;
+  /** l1 = run inside a quicksand VM (needs sandbox config); anything else runs on host. */
+  envTier?: "l0" | "l1";
 }
 
 /**
@@ -47,12 +51,16 @@ export class Supervisor {
   private engine: Engine;
   private agentDir: string;
   private maxSlots: number;
+  private sandbox: SandboxConfig | undefined;
+  private aliases: string[];
   private running = new Map<string, RpcClient>();
 
-  constructor(engine: Engine, agentDir: string, maxSlots = 4) {
+  constructor(engine: Engine, agentDir: string, maxSlots = 4, opts: { sandbox?: SandboxConfig; aliases?: string[] } = {}) {
     this.engine = engine;
     this.agentDir = agentDir;
     this.maxSlots = maxSlots;
+    this.sandbox = opts.sandbox;
+    this.aliases = opts.aliases ?? ["worker"];
   }
 
   get busyCount(): number {
@@ -90,14 +98,32 @@ export class Supervisor {
       assignment: spec.assignmentId,
     });
 
-    const client = new RpcClient({
-      cliPath: piCliPath(),
-      cwd,
-      provider: "mastrapi",
-      model: spec.alias,
-      args: resumeFrom ? ["--session-dir", sessionDir, "--session", resumeFrom] : ["--session-dir", sessionDir],
-      env: { ...processEnvTyped(), PI_CODING_AGENT_DIR: this.agentDir, MASTRAPI_ATTR: attribution },
-    });
+    // L1: same RpcClient protocol, transported through the quicksand launcher into a VM.
+    // Session/agentdir live inside the ticket dir (9p-mounted at /work), so host-side
+    // resume and archival keep working without touching the guest layout.
+    const guestArgs = resumeFrom ? ["--session-dir", sessionDir, "--session", resumeFrom] : ["--session-dir", sessionDir];
+    let client: RpcClient;
+    if (spec.envTier === "l1") {
+      if (!this.sandbox) throw new BusyError(`ticket ${spec.ticketId} asks for L1 sandbox but none configured (set MASTRAPI_SANDBOX=1)`);
+      writeAgentDir(join(cwd, ".agentdir"), "10.0.2.101", this.sandbox.gwPort, this.aliases);
+      client = new RpcClient({
+        cliPath: sandboxLauncherPath(),
+        cwd,
+        provider: "mastrapi",
+        model: spec.alias,
+        args: guestArgs,
+        env: { ...processEnvTyped(), MASTRAPI_QS: JSON.stringify(sandboxSpec(this.sandbox, { hostTicketDir: cwd, timeoutMs: spec.timeoutMs, attribution })) },
+      });
+    } else {
+      client = new RpcClient({
+        cliPath: piCliPath(),
+        cwd,
+        provider: "mastrapi",
+        model: spec.alias,
+        args: guestArgs,
+        env: { ...processEnvTyped(), PI_CODING_AGENT_DIR: this.agentDir, MASTRAPI_ATTR: attribution },
+      });
+    }
     this.running.set(spec.assignmentId, client);
 
     let tokensIn = 0;

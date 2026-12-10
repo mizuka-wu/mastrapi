@@ -8,12 +8,18 @@ import { join } from "node:path";
  */
 export function materializeAgentDir(stateDir: string, gwPort: number, aliases: string[]): string {
   const dir = join(stateDir, "pi-agent");
+  writeAgentDir(dir, "127.0.0.1", gwPort, aliases);
+  return dir;
+}
+
+/** Writes agent dir files for the given gateway host (127.0.0.1 host workers, 10.0.2.101 sandbox VMs). */
+export function writeAgentDir(dir: string, baseUrlHost: string, gwPort: number, aliases: string[]): void {
   mkdirSync(dir, { recursive: true });
   const models = {
     $schema: "https://pi.dev/schemas/models.schema.json",
     providers: {
       mastrapi: {
-        baseUrl: `http://127.0.0.1:${gwPort}/v1`,
+        baseUrl: `http://${baseUrlHost}:${gwPort}/v1`,
         api: "openai-completions",
         apiKey: "mastrapi",
         headers: { "X-Mastrap-Attribution": "$MASTRAPI_ATTR" },
@@ -35,5 +41,4 @@ export function materializeAgentDir(stateDir: string, gwPort: number, aliases: s
     defaultModel: aliases.includes("worker") ? "worker" : (aliases[0] ?? "worker"),
   };
   writeFileSync(join(dir, "settings.json"), JSON.stringify(settings, null, 2));
-  return dir;
 }
