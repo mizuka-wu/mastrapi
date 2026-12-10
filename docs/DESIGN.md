@@ -298,7 +298,7 @@ schedule.cron("17 3 * * *", async () => {
 | M1 内核（1 周） | core 域表/状态机/Effects + kernel 会话池 + **ModelGW**（OpenAI 兼容+ledger+本地端点路由）+ CLI | 任务提交→report；token/耗时按 ticket 汇总 |
 | M2 扩展与原语（1 周） | sdk capability + cron/passes + repo-sync + L0 + 两级过滤（eval 走本地小模型） | 300 消息压测 ignore/accept；repo.updated 可见 |
 | M3 面板与计量（1 周） | 4 Tab+SSE+Usage 物化视图+预算 soft/hard+成本小票 | 三问 10 秒；ledger vs provider 账单误差 <5% |
-| M4 deepwiki 链（1 周） | wiki-gen + search 索引 + MCP 工具 + wiki Tab | "哪个项目做过 X"命中；增量只动受影响页 |
+| M4 deepwiki 链（1 周） | wiki-gen + search 索引 + search 面(HTTP/CLI/Router 工具) + wiki Tab | ✅ 2026-12-10（§19）："哪个项目做过 X"经 Router wiki_search 命中、零派单、零额外 token |
 | M5 沙箱与协作（1-2 周） | quicksand sidecar+sandbox_exec；CF runner（选配）；GitButler 集成流；session-vault/agit-bridge | L1 断网可跑、checkpoint 回滚；stack 出 PR |
 | M6 常驻运维 | launchd、备份、保留策略、Watchdog、magpie 降级演练 | 杀进程重启零丢单 |
 | M7 省 token 深化 | ModelQueue 优先级/抢占（§12.2）、闲置 compaction、面板 WebLLM+WebMCP（P2） | 单任务均价环比降；交互延迟不被后台侵蚀 |
@@ -431,3 +431,14 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **生命周期**:driver SIGTERM→cancel→`finally sandbox.stop()`,launcher 转发信号;daemon shutdown 经 RpcClient.stop 杀 launcher,链路无孤儿(实测 pgrep qemu 空)。
 - **上游坑**:`NetworkPolicy.public()` 在 macOS(quick-sandbox 0.17.0/net 0.1.0)下被自家 fake-IP 拦(`blocked private/reserved IP`)——建像期临时用 `Egress.allow(domains, cidrs=["198.18.0.0/15","PUBLIC"])` 绕过;运行期 deny_all 不受影响。
 - **边界**:L1 无 pi RPC 之外的入站;VM 内存/CPU 配额来自 config;9p IO 略慢于本地(virtio 级,可接受);`sessions` 归档对 VM 产物同样有效(文件本就落宿主)。
+
+---
+
+## 19. M4 wiki 检索链（2026-12-10 落地）
+
+- **动机**：deepwiki 插件只会"生成"，产物没人查就是死档案。M4 补"查找"半边：`哪个项目做过 X` 这类问题应当**零 token 成本**回答，而不是动辄派 worker 重读仓库。
+- **索引（core/WikiIndex）**：`wiki_meta(repo,path PK,title,size,mtime)` + FTS5 `wiki_doc(tokenize='trigram')`。三元组分词让**中文子串**可 MATCH；1-2 字短词自动切 LIKE 打分退路（title×3+body 封顶，语料百级文件代价可忽略）。增量按 mtime+size、**每次查询前 stat 扫描**——插件写完文件立刻可搜，无需 cron 也无需通知，索引即查即得。
+- **知识面**：一切经 `<stateDir>/wiki/` 目录约定——deepwiki 是第一个生产者，任何插件/人往里丢 .md 都自动进索引。目录=接口。
+- **三面消费**：HTTP `GET /v1/wiki/search|tree|page`（page 做仓库根收敛防 `../` 穿越）；CLI `mastrapi wiki <q> [--repo]` / `--page repo/path.md`；**Router 工具 `wiki_search`**——INSTRUCTIONS 明令"托管项目问题走 wiki_search，wiki 能答就不许 submit_task"。实测问"哪个项目做过登录限流"：模型先英文 AND 查空→自动换中文短词重试→命中 demo 并主动排除关键词撞车的 quicksand，`tickets=[]`。
+- **面板 Wiki Tab**：搜索框+命中列表（FTS `[]` 高亮）+点击阅读原页面；启动即显示已收录仓库与页数。
+- **取舍**：bm25 短文档占优（quicksand 一句"与登录限流无关"也会命中——正确行为，相关性≠重要性，交给 Router 判读）；search 索引常驻主库（同进程写、CLI 走 HTTP 只读，无多写者竞态）；MCP 门面工具（M6）届时直接复用 engine.wiki。

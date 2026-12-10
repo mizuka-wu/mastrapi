@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { openDb } from "./db.ts";
+import { WikiIndex } from "./wiki.ts";
 
 export type Stage = "open" | "queued" | "working" | "ready" | "failed" | "ended";
 
@@ -95,6 +96,8 @@ export class Engine {
   db: DatabaseSync;
   stateDir: string;
   workersDir: string;
+  /** Search index over deepwiki output (<stateDir>/wiki); lazily re-syncs on every query. */
+  wiki: WikiIndex;
   /** Presentation hook: called when a report lands (daemon console/SSE in M3). */
   onReport: ((ticket: TicketRow) => void) | undefined;
   private handlers = new Map<string, Handler>();
@@ -106,6 +109,7 @@ export class Engine {
     this.workersDir = join(stateDir, "workers");
     mkdirSync(this.workersDir, { recursive: true });
     this.db = openDb(join(stateDir, "mastrapi.db"));
+    this.wiki = new WikiIndex(this.db, join(stateDir, "wiki"));
     this.on("deliver_report", (p) => {
       const ticketId = String(p.ticketId);
       this.db.prepare("UPDATE ticket SET report_ts=?, updated_ts=? WHERE id=?").run(now(), now(), ticketId);

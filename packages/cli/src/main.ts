@@ -105,6 +105,29 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
     sendJson(res, 200, engine.ticketShow(url.searchParams.get("id") ?? ""));
     return true;
   }
+  if (req.method === "GET" && url.pathname === "/v1/wiki/search") {
+    const q = url.searchParams.get("q") ?? "";
+    if (!q) {
+      sendJson(res, 400, { error: "q required" });
+      return true;
+    }
+    const repo = url.searchParams.get("repo") ?? undefined;
+    sendJson(res, 200, { query: q, hits: engine.wiki.search(q, { repo, limit: Number(url.searchParams.get("limit") ?? "20") }) });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/wiki/tree") {
+    sendJson(res, 200, { repos: engine.wiki.tree() });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/wiki/page") {
+    const p = engine.wiki.page(url.searchParams.get("repo") ?? "", url.searchParams.get("path") ?? "");
+    if (!p) {
+      sendJson(res, 404, { error: "page not found" });
+      return true;
+    }
+    sendJson(res, 200, p);
+    return true;
+  }
   return false;
 }
 
@@ -233,6 +256,52 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
   console.log(`ticket ${String(body.ticketId)} (assignment ${String(body.assignmentId)})`);
 }
 
+async function cmdWiki(query: string, flags: Record<string, string>): Promise<void> {
+  const port = gwFilePort() ?? readGwPort();
+  if (flags.page) {
+    const slash = flags.page.indexOf("/");
+    if (slash <= 0) {
+      console.error("用法: mastrapi wiki --page <repo>/<path.md>");
+      process.exitCode = 1;
+      return;
+    }
+    const res = await fetch(
+      `http://127.0.0.1:${port}/v1/wiki/page?repo=${encodeURIComponent(flags.page.slice(0, slash))}&path=${encodeURIComponent(flags.page.slice(slash + 1))}`,
+    );
+    const body = (await res.json()) as { content?: string; error?: string };
+    if (!res.ok) {
+      console.error("wiki page failed:", body.error ?? res.status);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(body.content ?? "");
+    return;
+  }
+  if (!query) {
+    console.error("用法: mastrapi wiki <关键词…> [--repo r]  |  mastrapi wiki --page <repo>/<path.md>");
+    process.exitCode = 1;
+    return;
+  }
+  const res = await fetch(
+    `http://127.0.0.1:${port}/v1/wiki/search?q=${encodeURIComponent(query)}${flags.repo ? `&repo=${encodeURIComponent(flags.repo)}` : ""}`,
+  );
+  const body = (await res.json()) as { hits?: { repo: string; path: string; title: string; snippet: string }[]; error?: string };
+  if (!res.ok) {
+    console.error("wiki search failed:", body.error ?? res.status);
+    process.exitCode = 1;
+    return;
+  }
+  const hits = body.hits ?? [];
+  if (hits.length === 0) {
+    console.log("(无命中——wiki 目录为空或关键词不匹配;用 extensions/deepwiki 插件生成)");
+    return;
+  }
+  for (const h of hits) {
+    console.log(`${h.repo}/${h.path}  ·  ${h.title}`);
+    console.log(`    ${h.snippet.replace(/\s+/g, " ")}`);
+  }
+}
+
 function cmdLs(stage?: string): void {
   const engine = new Engine(stateDir);
   for (const t of engine.listTickets(stage)) {
@@ -336,7 +405,10 @@ switch (cmd) {
   case "usage":
     cmdUsage();
     break;
+  case "wiki":
+    await cmdWiki(positional.join(" "), flags);
+    break;
   default:
-    console.log("usage: mastrapi <start|stop|submit <text>|chat <message>|ls [--stage]|show <id>|usage>");
+    console.log("usage: mastrapi <start|stop|submit <text>|chat <message>|ls [--stage]|show <id>|usage|wiki <q>|wiki --page r/p.md>");
     process.exitCode = cmd ? 1 : 0;
 }

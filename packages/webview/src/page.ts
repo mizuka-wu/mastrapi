@@ -43,6 +43,13 @@ aside h2, section h2 { font-size: 13px; color: #8ab4ff; margin: 0 0 8px; font-we
 #events .t { color: #4f5b6a; }
 #events .k { color: #8ab4ff; }
 #detail { margin-top: 12px; white-space: pre-wrap; background: #151b24; border: 1px solid #232b36; border-radius: 6px; padding: 10px; font-size: 12px; display: none; }
+#wform { display: flex; gap: 6px; }
+#wform input { flex: 1; min-width: 0; background: #151b24; border: 1px solid #232b36; color: #d7dee8; border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 12px; }
+#wform button { background: #16222f; color: #8ab4ff; border: 1px solid #24466b; border-radius: 6px; padding: 6px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+#whits { margin: 8px 0; }
+.whit { padding: 5px 8px; border-bottom: 1px solid #1c232d; cursor: pointer; font-size: 12px; }
+.whit:hover { background: #161c25; }
+#wpage { white-space: pre-wrap; background: #151b24; border: 1px solid #232b36; border-radius: 6px; padding: 10px; font-size: 12px; display: none; max-height: 480px; overflow-y: auto; margin-top: 8px; }
 #usage td { font-size: 12px; }
 a { color: #8ab4ff; }
 </style>
@@ -63,6 +70,10 @@ a { color: #8ab4ff; }
     <table id="usage"><thead><tr>
       <th>user</th><th>channel</th><th>purpose</th><th>class</th><th>transport</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">cost</th>
     </tr></thead><tbody></tbody></table>
+    <h2 style="margin-top:18px">项目 Wiki 检索 <span class="dim">(deepwiki 产物 · FTS 三元组,中文可查)</span></h2>
+    <form id="wform"><input id="wq" placeholder="哪个项目做过什么 / 模块职责 / 架构关键词" autocomplete="off"><button type="submit">搜索</button></form>
+    <div id="whits"></div>
+    <pre id="wpage"></pre>
   </section>
   <aside>
     <h2>对话 Router</h2>
@@ -204,6 +215,51 @@ $("chatform").onsubmit = function (ev) {
     .catch(function (e) { chatLine("e", "错误: " + e); })
     .then(function () { chatBusy = false; refresh(); });
 };
+function wShowPage(repo, path) {
+  fetch("/v1/wiki/page?repo=" + encodeURIComponent(repo) + "&path=" + encodeURIComponent(path))
+    .then(function (r) { return r.json(); })
+    .then(function (p) {
+      var el = $("wpage");
+      el.style.display = "block";
+      el.textContent = p.error ? "错误: " + p.error : "== " + p.repo + "/" + p.path + "  " + p.title + " ==\\n\\n" + p.content;
+    })
+    .catch(function (e) { $("wpage").textContent = "错误: " + e; });
+}
+function wikiSearch(q) {
+  $("whits").innerHTML = '<div class="dim">检索中…</div>';
+  fetch("/v1/wiki/search?q=" + encodeURIComponent(q))
+    .then(function (r) { return r.json(); })
+    .then(function (b) {
+      var hits = b.hits || [];
+      var box = $("whits");
+      if (hits.length === 0) { box.innerHTML = '<div class="dim">无命中——wiki 目录为空?用 deepwiki 插件先生成</div>'; return; }
+      box.innerHTML = "";
+      hits.forEach(function (h) {
+        var d = document.createElement("div");
+        d.className = "whit";
+        d.innerHTML = "<b>" + esc(h.repo + "/" + h.path) + "</b> · " + esc(h.title) +
+          '<br><span class="dim">' + esc(h.snippet) + "</span>";
+        d.onclick = function () { wShowPage(h.repo, h.path); };
+        box.appendChild(d);
+      });
+    })
+    .catch(function () { $("whits").innerHTML = '<div class="dim">检索失败(daemon 在跑吗)</div>'; });
+}
+$("wform").onsubmit = function (ev) {
+  ev.preventDefault();
+  var q = $("wq").value.trim();
+  if (q) { wikiSearch(q); }
+};
+fetch("/v1/wiki/tree")
+  .then(function (r) { return r.json(); })
+  .then(function (b) {
+    var rs = b.repos || [];
+    if (rs.length > 0) {
+      var line = rs.map(function (x) { return esc(x.repo) + "(" + x.pages.length + "页)"; }).join(" · ");
+      $("whits").innerHTML = '<div class="dim">已收录: ' + line + "</div>";
+    }
+  })
+  .catch(function () {});
 refresh();
 setInterval(refresh, 5000);
 var es = new EventSource("/panel/events");

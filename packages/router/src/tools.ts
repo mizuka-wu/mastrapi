@@ -78,5 +78,20 @@ export function createRouterTools(engine: Engine, user: string, channel: string,
     },
   });
 
-  return { submit_task: submitTask, task_status: taskStatus };
+  const wikiSearch = createTool({
+    id: "wiki_search",
+    description:
+      "Search the generated project wikis (deepwiki output over hosted repos). Use for ANY question about hosted projects: what a repo does, module responsibilities, architecture, '哪个项目做过 X'. Answers come free — do NOT submit_task for questions this tool can answer.",
+    inputSchema: z.object({
+      query: z.string().describe("Keywords (Chinese or English); multi-word = AND"),
+      repo: z.string().optional().describe("Optional repo name filter"),
+    }),
+    execute: async ({ query, repo }) => {
+      const result = { hits: engine.wiki.search(query, { repo, limit: 8 }) };
+      audit.push({ tool: "wiki_search", args: { query, repo }, result });
+      return result;
+    },
+  });
+
+  return { submit_task: submitTask, task_status: taskStatus, wiki_search: wikiSearch };
 }
