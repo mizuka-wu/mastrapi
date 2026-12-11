@@ -41,7 +41,7 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 - `packages/webview`：`/panel` 控制页（自包含单页 + SSE 事件流，零外部资源）
 - `cf/runner`：Cloudflare runner（L2 轻量算力，选配）——模型写的 JS 进一次性 Dynamic Worker 沙箱（零网络），`caps.fetchAllowed/store` RPC 回 loader 执行（host 清单 + R2 制品），D1 任务状态；`mastrapi cf` 直连
 
-设计细节见 [docs/DESIGN.md](docs/DESIGN.md)，调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
+文档站：[mizuka-wu.github.io/mastrapi](https://mizuka-wu.github.io/mastrapi/)（能力矩阵 + 快速接入）· 设计细节见 [docs/DESIGN.md](docs/DESIGN.md)，调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
 
 ## 快速开始
 
