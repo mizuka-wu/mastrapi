@@ -29,10 +29,18 @@ export default function setup(api: ExtApi, config: DeepwikiConfig): void {
       const dir = join(api.stateDir, "repos", repo.name);
       try {
         mkdirSync(join(api.stateDir, "repos"), { recursive: true });
-        if (existsSync(join(dir, ".git"))) {
+        const had = existsSync(join(dir, ".git"));
+        const rev = (args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+        const before = had ? rev(["rev-parse", "HEAD"]) : "";
+        if (had) {
           execFileSync("git", ["-C", dir, "pull", "--ff-only"], { timeout: 120_000, stdio: "pipe" });
         } else {
           execFileSync("git", ["clone", "--depth", "1", repo.url, dir], { timeout: 300_000, stdio: "pipe" });
+        }
+        // sha 门:HEAD 未动且 wiki 已有产物 → 不派单(省 token,R11);wiki 缺失则照派兜底重建
+        if (before && rev(["rev-parse", "HEAD"]) === before && existsSync(join(api.stateDir, "wiki", repo.name, "overview.md"))) {
+          api.log(`deepwiki ${repo.name}: HEAD ${before.slice(0, 8)} 无变化,跳过派单`);
+          continue;
         }
       } catch (e) {
         api.log(`git ${repo.name} failed: ${e instanceof Error ? e.message : e}`);
