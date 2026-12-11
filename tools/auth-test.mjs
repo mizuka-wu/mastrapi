@@ -49,6 +49,11 @@ const serve = async (token) => {
   ok((await (await fetch(base + "/marker", { headers: { cookie } })).text()) === ADMIN_MARKER, "cookie 应放行");
   ok((await (await fetch(base + "/marker", { headers: { authorization: "Bearer sekrit" } })).text()) === ADMIN_MARKER, "Bearer 应放行");
   ok((await (await fetch(base + "/marker", { headers: { authorization: "Bearer wrong" } })).status) === 401, "错 Bearer 应 401");
+  {
+    const entry = await fetch(base + "/panel");
+    ok(entry.status === 200, "面板入口(闸下零数据 HTML)必须豁免,否则 token 层无从弹出");
+    ok((await (await fetch(base + "/panel", { headers: { authorization: "Bearer wrong" } })).status) === 200, "面板入口坏 token 也应给 HTML");
+  }
   const chk2 = await (await fetch(base + "/v1/auth/check", { headers: { cookie } })).json();
   ok(chk2.ok === true, "check 带 cookie 应 ok");
   s.close();

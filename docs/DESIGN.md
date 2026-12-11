@@ -507,7 +507,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ## 27. 审核队列 B–E+G 落地（2026-12-11 第二轮）
 
-- **B 鉴权面**：`MASTRAPI_TOKEN`（未设=完全关闭，存量零变化）。`makeAuthGate` 挂在 createGwServer 最外层——**模型端点同闸**（网关裸奔=白嫖烧钱），仅 `/admin/health` 豁免。Bearer 头（CLI/MCP/程序）或 `POST /v1/auth` 换 httpOnly SameSite=Strict cookie（面板与 SSE：EventSource 不能带 header，cookie 是唯一同形通路）。页面 bootstrap `/v1/auth/check`+401 弹层输 token。MCP 门面透传 `MASTRAPI_TOKEN`。验收 `tools/auth-test.mjs`（闸关放行/闸开全拦/Bearer/cookie/模型端点/health 豁免，CI）。注意：**归因(user×channel)是责任，鉴权(token)是访问**，两层正交。
+- **B 鉴权面**：`MASTRAPI_TOKEN`（未设=完全关闭，存量零变化）。`makeAuthGate` 挂在 createGwServer 最外层——**模型端点同闸**（网关裸奔=白嫖烧钱），仅 `/admin/health` 与**面板零数据 HTML**（`/panel*`，token 弹层的宿主）豁免；一切数据 API/SSE 均在闸内（否则弹层永不开）。Bearer 头（CLI/MCP/程序）或 `POST /v1/auth` 换 httpOnly SameSite=Strict cookie（面板与 SSE：EventSource 不能带 header，cookie 是唯一同形通路）。页面 bootstrap `/v1/auth/check`+401 弹层输 token。MCP 门面透传 `MASTRAPI_TOKEN`。验收 `tools/auth-test.mjs`（闸关放行/闸开全拦/Bearer/cookie/模型端点/health 与面板 HTML 豁免，CI）+ 活体（隔离实例 curl 六连+浏览器弹层）。注意：**归因(user×channel)是责任，鉴权(token)是访问**，两层正交。
 - **C Router 会话折叠**：`foldHistory`——最近 12 条逐字，更早折成一条确定性纪要（角色+前 60 字，总长 1400 保近舍远），零模型调用；窗口 30→60 而 prompt 规模有硬上界。验收 `tools/router-fold-test.mjs`（纯函数边界+假 gw 全链断言 system 居首/纪要在二/老消息无原文）。
 - **D Router eval 集**：`tools/router-eval-test.mjs`——假 gw 按脚本回答，4 场景断言决策形态：派单（tool_call→真落单→回执轮）、模糊输入（零工具澄清）、remote_exec（provider 收到 code/args、不产生工单）、盘点直答（system 含目录注入、零工具）。改 INSTRUCTIONS 不再是盲飞。
 - **E 长跑治理**：`engine.gcWorkerSessions(days)` 启动时清终态(ready/failed/ended)超期 `workers/<id>/session`（会话已由 archive 入仓，产物保留；`MASTRAPI_GC_DAYS` 默认 30，0=关）；Supervisor L1 **内存预检**（宿主 free < floor(`MASTRAPI_MEM_FLOOR_MB`=2048) → BusyError 排队，语义同 slot 满，绝不 OOM 起 VM）。验收 `tools/gc-mem-test.mjs`。

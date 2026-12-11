@@ -39,8 +39,12 @@ export function createGwServer(deps: GwDeps): http.Server {
   const chat = chatRoute(deps);
   return http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://gw.local");
-    // 鉴权闸覆盖除 health 外的一切(含 /v1/chat/completions——模型端点漏闸=白嫖烧钱)
-    if (url.pathname !== "/admin/health" && deps.auth?.handle(req, res, url)) return;
+    // 鉴权闸覆盖除 health 与入口页 HTML 外的一切(含 /v1/chat/completions——模型端点漏闸=白嫖烧钱)。
+    // 入口页豁免才可能弹 token 层:页面本身零数据,数据全走被闸住的 API/SSE。
+    const exempt =
+      url.pathname === "/admin/health" ||
+      (req.method === "GET" && (url.pathname === "/panel" || url.pathname === "/panel/" || url.pathname === "/panel/index.html" || url.pathname === "/favicon.ico"));
+    if (!exempt && deps.auth?.handle(req, res, url)) return;
     if (req.method === "GET" && url.pathname === "/admin/health") {
       json(res, 200, { ok: true, aliases: Object.keys(deps.config.aliases) });
       return;
