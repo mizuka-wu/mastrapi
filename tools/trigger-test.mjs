@@ -107,7 +107,7 @@ async function harness(script, triageOpts) {
 
 // S5 watchdog:working 无进展 → 事件免过滤直审;同一停顿点不重复报警
 {
-  const h = await harness([textResp("继续等待")], { stallMs: 1 });
+  const h = await harness([textResp("继续等待")], { stallMs: 60_000 });
   const { ticketId, assignmentId } = h.engine.submit({ text: "长跑任务" });
   const sessDir = join(h.engine.stateDir, "sess");
   mkdirSync(sessDir, { recursive: true });
