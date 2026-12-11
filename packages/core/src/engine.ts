@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
@@ -129,6 +129,28 @@ export class Engine {
   emit(type: string, subject: string, data: unknown = {}): void {
     this.db.prepare("INSERT INTO domain_events(ts,type,subject,data) VALUES(?,?,?,?)")
       .run(now(), type, subject, JSON.stringify(data));
+  }
+
+  /**
+   * 长跑磁盘治理:终态(ready/failed/ended)工单超过 days 天 → 删 workers/<id>/session
+   * (会话 JSONL 已由 archive 插件入归档仓,报告在库,本地无需长留)。产物目录保留。
+   * days<=0 关闭。返回清理的目录数。启动时跑一次即可。
+   */
+  gcWorkerSessions(days: number): number {
+    if (!(days > 0)) return 0;
+    const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+    const rows = this.db
+      .prepare("SELECT id FROM ticket WHERE stage IN ('ready','failed','ended') AND updated_ts < ?")
+      .all(cutoff) as unknown as { id: string }[];
+    let n = 0;
+    for (const r of rows) {
+      const dir = join(this.workersDir, r.id, "session");
+      if (existsSync(dir)) {
+        rmSync(dir, { recursive: true, force: true });
+        n++;
+      }
+    }
+    return n;
   }
 
   setStage(ticketId: string, stage: Stage, note?: string): void {

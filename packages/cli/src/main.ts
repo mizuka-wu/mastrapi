@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Engine, type TicketRow } from "@mastrapi/core";
-import { createGwServer, ensureGwConfig, type GwConfig } from "@mastrapi/modelgw";
+import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig } from "@mastrapi/modelgw";
 import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
 import { mountPanel } from "@mastrapi/webview";
 import { Router } from "@mastrapi/router";
@@ -152,7 +152,11 @@ async function cmdStart(): Promise<void> {
         gwPort: config.port,
       }
     : undefined;
-  const supervisor = new Supervisor(engine, agentDir, Number(process.env.MASTRAPI_SLOTS ?? "4"), { sandbox, aliases: Object.keys(config.aliases) });
+  const supervisor = new Supervisor(engine, agentDir, Number(process.env.MASTRAPI_SLOTS ?? "4"), {
+    sandbox,
+    aliases: Object.keys(config.aliases),
+    memFloorMb: Number(process.env.MASTRAPI_MEM_FLOOR_MB ?? "2048"),
+  });
   // worker 型算力槽:插件经 api.exec 注册,Router 侧成 remote_exec 工具
   const execs = new ExecRegistry();
   // 插件自有 HTTP 路由(/v1/ext/<plugin>/…):webapp 渠道等 webhook 型接入的入站面
@@ -189,6 +193,9 @@ async function cmdStart(): Promise<void> {
   });
 
   const recovered = engine.recoverOnBoot();
+  // 磁盘治理:终态工单会话目录留存 MASTRAPI_GC_DAYS 天(0=关闭);会话本体已由 archive 插件入仓
+  const gcN = engine.gcWorkerSessions(Number(process.env.MASTRAPI_GC_DAYS ?? "30"));
+  if (gcN > 0) console.log(`gc: 清理 ${gcN} 个超期终态工单会话目录`);
   engine.startLoop();
   const server = createGwServer({
     config,
@@ -197,6 +204,7 @@ async function cmdStart(): Promise<void> {
       return config;
     },
     recordLedger: (rec) => engine.recordLedger(rec),
+    auth: makeAuthGate(process.env.MASTRAPI_TOKEN),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
       panelRouter(req, res, url) || (await extHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url),
@@ -204,6 +212,7 @@ async function cmdStart(): Promise<void> {
   await new Promise<void>((r) => server.listen(config.port, "127.0.0.1", r));
   writeFileSync(pidPath, String(process.pid));
   console.log(`mastrapi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
+  if (process.env.MASTRAPI_TOKEN) console.log("auth: MASTRAPI_TOKEN 生效(除 /admin/health 外全部路由需 Bearer/cookie)");
   if (extHost) void extHost.start();
 
   const shutdown = (): void => {

@@ -1,3 +1,4 @@
+import { freemem } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
@@ -57,13 +58,22 @@ export class Supervisor {
   private sandbox: SandboxConfig | undefined;
   private aliases: string[];
   private running = new Map<string, RpcClient>();
+  private freeMem: () => number;
+  private memFloor: number;
 
-  constructor(engine: Engine, agentDir: string, maxSlots = 4, opts: { sandbox?: SandboxConfig; aliases?: string[] } = {}) {
+  constructor(
+    engine: Engine,
+    agentDir: string,
+    maxSlots = 4,
+    opts: { sandbox?: SandboxConfig; aliases?: string[]; memFloorMb?: number; freeMem?: () => number } = {},
+  ) {
     this.engine = engine;
     this.agentDir = agentDir;
     this.maxSlots = maxSlots;
     this.sandbox = opts.sandbox;
     this.aliases = opts.aliases ?? ["worker"];
+    this.memFloor = (opts.memFloorMb ?? 2048) * 1048576;
+    this.freeMem = opts.freeMem ?? ((): number => freemem());
   }
 
   get busyCount(): number {
@@ -111,6 +121,10 @@ export class Supervisor {
     let client: RpcClient;
     if (spec.envTier === "l1") {
       if (!this.sandbox) throw new BusyError(`ticket ${spec.ticketId} asks for L1 sandbox but none configured (set MASTRAPI_SANDBOX=1)`);
+      // 内存预检:VM 起步 ~1.5G,宿主余量不足就排队不启动(BusyError=留在队列,语义同 slot 满)
+      if (this.freeMem() < this.memFloor) {
+        throw new BusyError(`host free memory ${(this.freeMem() / 1048576) | 0}MB < floor ${(this.memFloor / 1048576) | 0}MB, L1 deferred`);
+      }
       writeAgentDir(join(cwd, ".agentdir"), "10.0.2.101", this.sandbox.gwPort, this.aliases);
       client = new RpcClient({
         cliPath: sandboxLauncherPath(),

@@ -24,8 +24,16 @@ jobs:
         run: node tools/repofs-test.mjs
       - name: deepwiki sha-gate (skip dispatch when HEAD unchanged)
         run: node tools/deepwiki-gate-test.mjs
+      - name: auth gate (MASTRAPI_TOKEN bearer/cookie surface)
+        run: node tools/auth-test.mjs
       - name: ext v2 permissions/DI/exec (in-process + stub CF runner)
         run: node tools/ext-v2-test.mjs
+      - name: router history fold (digest + last-12 raw, fake gw)
+        run: node tools/router-fold-test.mjs
+      - name: router eval scenarios (dispatch/clarify/remote_exec/inventory, scripted gw)
+        run: node tools/router-eval-test.mjs
+      - name: gc + memory precheck (terminal-session sweep, L1 mem gate)
+        run: node tools/gc-mem-test.mjs
       - name: webapp default channel (SSE inbound/report, exact-once, http gate)
         run: node tools/webapp-channel-test.mjs
       - name: cf runner e2e (wrangler dev + CLI, local D1/R2)

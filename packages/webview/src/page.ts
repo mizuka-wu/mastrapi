@@ -85,6 +85,31 @@ a { color: #8ab4ff; }
 </main>
 <script>
 var $ = function (id) { return document.getElementById(id); };
+// 静态 Bearer 面:服务端设了 MASTRAPI_TOKEN 时,任何 401 弹层收 token,POST /v1/auth 换 cookie 后刷新
+function showAuth() {
+  if (document.getElementById("authbox")) return;
+  var d = document.createElement("div");
+  d.id = "authbox";
+  d.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:999";
+  d.innerHTML = '<div style="background:#161b22;color:#ddd;padding:24px;border-radius:8px;min-width:300px">' +
+    '<div style="margin-bottom:10px">需要访问令牌（服务端 MASTRAPI_TOKEN）</div>' +
+    '<input id="authin" type="password" style="width:100%;padding:6px;box-sizing:border-box" placeholder="Bearer token">' +
+    '<div id="autherr" style="color:#e66;height:18px;margin-top:6px"></div>' +
+    '<button id="authgo" style="margin-top:8px;padding:6px 14px">进入</button></div>';
+  document.body.appendChild(d);
+  $("authgo").onclick = function () {
+    fetch("/v1/auth", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: $("authin").value }) })
+      .then(function (r) { if (r.ok) location.reload(); else $("autherr").textContent = "令牌不对"; });
+  };
+}
+var __origFetch = fetch;
+fetch = function (u, o) {
+  return __origFetch(u, o).then(function (r) {
+    if (r.status === 401 && String(u).indexOf("/v1/auth") !== 0) showAuth();
+    return r;
+  });
+};
+fetch("/v1/auth/check").then(function (r) { return r.json(); }).then(function (j) { if (j.required && !j.ok) showAuth(); }).catch(function () {});
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
     return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];

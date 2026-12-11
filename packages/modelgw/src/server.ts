@@ -5,12 +5,16 @@ import { chatRoute } from "./chat.ts";
 
 export type { Attribution } from "./chat.ts";
 
+import type { AuthGate } from "./auth.ts";
+
 export interface GwDeps {
   config: GwConfig;
   reload: () => GwConfig;
   recordLedger: (rec: LedgerRecord) => void;
   /** Extra routes (daemon admin API). Return true when the request was handled. */
   admin?: (req: http.IncomingMessage, res: http.ServerResponse, url: URL) => boolean | Promise<boolean>;
+  /** Optional static-Bearer gate covering every route except /admin/health (model endpoints included — an open gateway invites token burn). */
+  auth?: AuthGate;
 }
 
 function readBody(req: http.IncomingMessage): Promise<Buffer> {
@@ -35,6 +39,8 @@ export function createGwServer(deps: GwDeps): http.Server {
   const chat = chatRoute(deps);
   return http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://gw.local");
+    // 鉴权闸覆盖除 health 外的一切(含 /v1/chat/completions——模型端点漏闸=白嫖烧钱)
+    if (url.pathname !== "/admin/health" && deps.auth?.handle(req, res, url)) return;
     if (req.method === "GET" && url.pathname === "/admin/health") {
       json(res, 200, { ok: true, aliases: Object.keys(deps.config.aliases) });
       return;

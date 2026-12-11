@@ -95,8 +95,9 @@ assert(audit.at(-1)?.tool === "remote_exec", "remote_exec audited");
 const r2 = await tools.remote_exec.execute({ code: "1", provider: "nope" });
 assert(String(r2.error).includes("stub"), `unknown provider error lists available: ${JSON.stringify(r2)}`);
 
-// —— 真 cfworker 插件 × stub CF runner(worker.ts 契约)——
+// —— 真 cfworker 插件 × stub CF runner(worker.ts 契约,含 async 提交+轮询)——
 const seen = [];
+const tasks = new Map();
 const srv = createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
@@ -118,6 +119,28 @@ const srv = createServer((req, res) => {
       } catch (e) {
         return send(201, { id: "tsk_1", status: "failed", error: String(e?.message ?? e), duration_ms: 3 });
       }
+    }
+    if (req.method === "POST" && req.url === "/tasks?async=1") {
+      const auth = req.headers.authorization ?? "";
+      const parsed = JSON.parse(body || "{}");
+      seen.push({ auth, body: parsed });
+      if (auth !== "Bearer tok-x") return send(401, { error: "unauthorized" });
+      const id = "tsk_a" + (tasks.size + 1);
+      tasks.set(id, { status: "running" });
+      setTimeout(() => {
+        // D1 行形态:result/logs 是 JSON 串列
+        try {
+          tasks.set(id, { status: "done", result: JSON.stringify(new Function("args", parsed.code)(parsed.args)), logs: JSON.stringify(["hi"]) });
+        } catch (e) {
+          tasks.set(id, { status: "failed", error: String(e?.message ?? e) });
+        }
+      }, 30);
+      return send(202, { id, status: "running" });
+    }
+    const tm = /^\/tasks\/([\w-]+)$/.exec(req.url ?? "");
+    if (req.method === "GET" && tm) {
+      const t = tasks.get(tm[1]);
+      return t ? send(200, { id: tm[1], duration_ms: 5, ...t }) : send(404, { error: "no such task" });
     }
     send(404, { error: "not found" });
   });
@@ -159,6 +182,20 @@ await host4.start();
 host4.stop();
 const rb = await execs4.get("cf").run({ code: "1" });
 assert(!rb.ok && rb.error === "unauthorized", `401 maps to error: ${JSON.stringify(rb)}`);
+
+// async 模式:202 running → 轮询到终态;D1 串列映射回 output/logs;失败同样映射
+const state5 = join(dir, "state5");
+registryFor(state5, [{ module: cfModule, name: "cfworker", enabled: true, permissions: ["exec"], config: { base: `http://127.0.0.1:${port}`, token: "tok-x", mode: "async", poll_timeout_s: 10 } }]);
+const execs5 = new ExecRegistry();
+const host5 = ExtensionHost.fromConfig({ stateDir: state5, engine, execs: execs5 });
+await host5.start();
+host5.stop();
+const t0 = Date.now();
+const ra = await execs5.get("cf").run({ code: "return args.a + args.b", args: { a: 20, b: 22 } });
+assert(ra.ok && ra.output === "42" && ra.logs?.[0] === "hi", `async run maps D1 row: ${JSON.stringify(ra)}`);
+assert(Date.now() - t0 >= 900, `async 应经轮询(≥1s 首查), got ${Date.now() - t0}ms`);
+const raf = await execs5.get("cf").run({ code: "throw new Error('boom')" });
+assert(!raf.ok && String(raf.error).includes("boom"), `async failed maps error: ${JSON.stringify(raf)}`);
 
 srv.close();
 console.log("ext-v2: all ok");

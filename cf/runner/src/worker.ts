@@ -159,7 +159,7 @@ interface TaskRow {
 }
 
 export default {
-  async fetch(req: Request, env: Env, ctx: { exports: Record<string, StubFactory> }): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: { exports: Record<string, StubFactory>; waitUntil?: (p: Promise<unknown>) => void }): Promise<Response> {
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/health") return json({ ok: true, runtime: "code-mode" });
     if (!env.RUNNER_TOKEN) return json({ error: "RUNNER_TOKEN 未配置" }, 503);
@@ -176,23 +176,33 @@ export default {
       if (!code) return json({ error: "code required" }, 400);
       if (code.length > MAX_CODE_BYTES) return json({ error: `code 超过 ${MAX_CODE_BYTES}B` }, 400);
       const id = `tsk_${crypto.randomUUID().slice(0, 8)}`;
-      const t0 = Date.now();
       await env.DB.prepare("INSERT INTO task(id,ts,status,duration_ms,code_len) VALUES(?,?,?,?,?)")
         .bind(id, new Date().toISOString(), "running", 0, code.length)
         .run();
-      try {
-        const r = await runCode(code, raw.args, env, id, ctx.exports);
-        const ms = Date.now() - t0;
-        await env.DB.prepare("UPDATE task SET status=?,logs=?,result=?,duration_ms=? WHERE id=?")
-          .bind("done", JSON.stringify(r.logs), JSON.stringify(r.result), ms, id)
-          .run();
-        return json({ id, status: "done", ...r, duration_ms: ms }, 201);
-      } catch (e) {
-        const ms = Date.now() - t0;
-        const msg = String((e as Error)?.message ?? e);
-        await env.DB.prepare("UPDATE task SET status=?,error=?,duration_ms=? WHERE id=?").bind("failed", msg, ms, id).run();
-        return json({ id, status: "failed", error: msg, duration_ms: ms }, 201);
+      const execOnce = async (): Promise<Record<string, unknown>> => {
+        const t0 = Date.now();
+        try {
+          const r = await runCode(code, raw.args, env, id, ctx.exports);
+          const ms = Date.now() - t0;
+          await env.DB.prepare("UPDATE task SET status=?,logs=?,result=?,duration_ms=? WHERE id=?")
+            .bind("done", JSON.stringify(r.logs), JSON.stringify(r.result), ms, id)
+            .run();
+          return { id, status: "done", ...r, duration_ms: ms };
+        } catch (e) {
+          const ms = Date.now() - t0;
+          const msg = String((e as Error)?.message ?? e);
+          await env.DB.prepare("UPDATE task SET status=?,error=?,duration_ms=? WHERE id=?").bind("failed", msg, ms, id).run();
+          return { id, status: "failed", error: msg, duration_ms: ms };
+        }
+      };
+      // ?async=1:立即回 id,执行续在 waitUntil 里(长任务不再受 HTTP 空闲限制);
+      // 客户端轮询 GET /tasks/:id 读 D1 行(status running→done/failed,result/logs 为 JSON 串列)
+      if (url.searchParams.get("async") === "1") {
+        if (typeof ctx.waitUntil !== "function") return json({ error: "async mode unsupported by this runtime" }, 400);
+        ctx.waitUntil(execOnce().then(() => undefined));
+        return json({ id, status: "running" }, 202);
       }
+      return json(await execOnce(), 201);
     }
 
     const tMatch = /^\/tasks\/([A-Za-z0-9_-]{1,40})$/.exec(url.pathname);

@@ -44,6 +44,19 @@ export interface RouterOptions {
   execs?: ExecToolBus;
 }
 
+/**
+ * 长会话防膨胀:最近 keep 条逐字保留,更早的折成一条确定性摘要(角色+前 60 字)。
+ * 零模型调用、零 token 成本;窗口(historyLimit)放大到 60 后 prompt 规模仍有硬上界。
+ */
+export function foldHistory(hist: { role: "user" | "assistant"; content: string }[], keep: number): ModelMessage[] {
+  const raw = (m: { role: "user" | "assistant"; content: string }): ModelMessage => ({ role: m.role, content: m.content });
+  if (hist.length <= keep) return hist.map(raw);
+  const lines = hist.slice(0, hist.length - keep).map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content.replace(/\s+/g, " ").slice(0, 60)}`);
+  let digest = lines.join("\n");
+  if (digest.length > 1400) digest = "…" + digest.slice(-1400); // 保近舍远
+  return [{ role: "user", content: `【 conversation digest, earlier turns folded 】\n${digest}` }, ...hist.slice(-keep).map(raw)];
+}
+
 export class Router {
   private store: RouterStore;
   private opts: RouterOptions;
@@ -79,10 +92,7 @@ export class Router {
       tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, this.opts.execs),
     });
     const messages: ModelMessage[] = [
-      ...this.store.history(ctx.session, this.opts.historyLimit ?? 30).map((m): ModelMessage => ({
-        role: m.role,
-        content: m.content,
-      })),
+      ...foldHistory(this.store.history(ctx.session, this.opts.historyLimit ?? 60), 12),
       { role: "user", content: text },
     ];
     const res = await agent.generate(messages, {

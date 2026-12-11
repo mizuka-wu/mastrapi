@@ -13,7 +13,10 @@ const BASE = (process.env.MASTRAPI_URL ?? "http://127.0.0.1:3470/v1").replace(/\
 const DEFAULT_USER = process.env.MASTRAPI_MCP_USER ?? "mcp";
 const DEFAULT_CHANNEL = process.env.MASTRAPI_MCP_CHANNEL ?? "mcp";
 
+const TOKEN = process.env.MASTRAPI_TOKEN ?? "";
+
 async function api(pathname: string, init?: RequestInit): Promise<unknown> {
+  if (TOKEN) init = { ...init, headers: { ...(init?.headers ?? {}), authorization: `Bearer ${TOKEN}` } };
   const res = await fetch(BASE + pathname, init).catch((e) => {
     throw new Error(`daemon 不可达(${BASE}): ${String(e)}`);
   });

@@ -86,7 +86,9 @@
     ],
     "config": {
       "base": "http://127.0.0.1:8787",
-      "token": "cf-dev-token"
+      "token": "cf-dev-token",
+      "mode": "async",
+      "poll_timeout_s": 120
     }
   },
   {

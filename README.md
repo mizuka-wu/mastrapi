@@ -78,7 +78,11 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **ext v2 拓展面**：`permissions` 权限声明（硬闸拒绝）+ `requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）+ `api.exec` worker 型算力槽——Cloudflare runner 由 `extensions/cfworker.ts` 挂成远程算力插件（CF 降为插件而非内核路由层，DESIGN §23），Router 经 `remote_exec` 工具直接消费（便宜计算不派 worker）；验收 `tools/ext-v2-test.mjs`（拓扑/注入/越权拒绝/失败子树/remote_exec 全链/cfworker×stub-runner 协议，CI 常跑）
 - [x] **webapp 默认渠道（面板即渠道）**：控制页走与 QQ/飞书完全相同的标准渠道面——入站 `POST /v1/ext/webapp/inbound`（归属 `webuser`×`web:<tab>`），Router 回复与任务报告(`im_notify` 恰好一次)同经 `send()` 落回该 tab 的 SSE(`GET /v1/ext/webapp/events`)；插件禁用时页面自动回退 `/v1/chat` 直连；配套新增 ext `http` 能力面（插件自有路由，webhook 型渠道通用）；验收 `tools/webapp-channel-test.mjs`（SSE 全链/恰好一次/入站校验/权限闸，CI 常跑）
 - [x] **L1 压测 + Router wiki 盘点注入**：`--sandbox` 工单 3 并发 **14s 全 ready**、4 并发打满 slot 单工单 **5.2s**（VM 并行冷启动、收工 qemu 归零、guest 真 Alpine 内核、产物 9p 落宿主、归属台账准确、单工单成本 0.001 元）——按工单冷启动够用，无需 VM 池；Router INSTRUCTIONS 注入 wiki 目录盘点，"有哪些托管项目"零 token 零工具直答（DESIGN §25）
-- [ ] **M3c+** 更多渠道（Telegram 已按裁定暂缓）、CF 异步队列/DO（免费额度下同步够用，最低优先）——pi-in-VM 已随 L1 实现（VM 内即完整 pi agent）
+- [x] **鉴权面（多人/远程前提）**：`MASTRAPI_TOKEN` 一闸盖住全部路由（模型端点同闸，仅 health 豁免）；Bearer 供 CLI/MCP，面板与 SSE 走 `POST /v1/auth` 换 httpOnly cookie（401 自动弹层）；MCP 门面透传。未设 token = 完全关闭，存量零变化；验收 `tools/auth-test.mjs`
+- [x] **Router 会话折叠 + eval 集**：最近 12 条逐字、更早折成确定性纪要（零模型调用，prompt 有硬上界）；假 gw 脚本化 4 场景（派单/澄清/remote_exec/盘点直答）守决策质量；验收 `tools/router-fold-test.mjs`、`tools/router-eval-test.mjs`
+- [x] **长跑治理**：`MASTRAPI_GC_DAYS`（默认 30）启动清终态超期会话目录（产物保留，会话已由 archive 入仓）；L1 内存预检（宿主 free 低于 `MASTRAPI_MEM_FLOOR_MB`=2048 排队不起 VM）；验收 `tools/gc-mem-test.mjs`
+- [x] **CF 异步任务**：runner `?async=1`（waitUntil 续跑，D1 持久状态）+ cfworker `mode:"async"` 轮询——长任务不吊 HTTP 连接；stub 双态进 ext-v2 验收
+- [ ] **M3c+** 更多渠道（Telegram 按裁定暂缓）、R2→沙箱输入面（暂无消费者）、面板端小模型（选配）——pi-in-VM 已随 L1 实现（VM 内即完整 pi agent）
 
 ## License
 
