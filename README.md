@@ -78,7 +78,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **ext v2 拓展面**：`permissions` 权限声明（硬闸拒绝）+ `requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）+ `api.exec` worker 型算力槽——Cloudflare runner 由 `extensions/cfworker.ts` 挂成远程算力插件（CF 降为插件而非内核路由层，DESIGN §23），Router 经 `remote_exec` 工具直接消费（便宜计算不派 worker）；验收 `tools/ext-v2-test.mjs`（拓扑/注入/越权拒绝/失败子树/remote_exec 全链/cfworker×stub-runner 协议，CI 常跑）
 - [x] **webapp 默认渠道（面板即渠道）**：控制页走与 QQ/飞书完全相同的标准渠道面——入站 `POST /v1/ext/webapp/inbound`（归属 `webuser`×`web:<tab>`），Router 回复与任务报告(`im_notify` 恰好一次)同经 `send()` 落回该 tab 的 SSE(`GET /v1/ext/webapp/events`)；插件禁用时页面自动回退 `/v1/chat` 直连；配套新增 ext `http` 能力面（插件自有路由，webhook 型渠道通用）；验收 `tools/webapp-channel-test.mjs`（SSE 全链/恰好一次/入站校验/权限闸，CI 常跑）
 - [x] **L1 压测 + Router wiki 盘点注入**：3 个 `--sandbox` 工单并发 **14s 全 ready**（3 VM 峰值并发、收工 qemu 归零、guest 真 Alpine 内核、产物 9p 落宿主、归属台账准确）——按工单冷启动够用，无需 VM 池；Router INSTRUCTIONS 注入 wiki 目录盘点，"有哪些托管项目"零 token 零工具直答（DESIGN §25）
-- [ ] **M3c+** 更多渠道（Telegram 已按裁定暂缓）、CF 异步队列/DO（免费额度下最低优先）、pi-in-VM（选配）
+- [ ] **M3c+** 更多渠道（Telegram 已按裁定暂缓）、CF 异步队列/DO（免费额度下同步够用，最低优先）——pi-in-VM 已随 L1 实现（VM 内即完整 pi agent）
 
 ## License
 

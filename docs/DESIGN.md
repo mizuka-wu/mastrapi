@@ -473,7 +473,7 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **API**:POST /tasks(同步执行返回全量)/GET /tasks/:id(含 artifacts 清单)/GET …/artifacts/:name/GET /health;Bearer 定长比较。CLI `mastrapi cf health|submit|status|get`。
 - **坑**:①模块只许导出 class/Handler 命名入口(导出 const 直接启动失败);②R2 `list()` 新 runtime 返回 `objects[].key`(旧 `keys[].name` 废);③wrangler dev 沙箱错误页是 HTML,客户端按 JSON 解析会怪——测试以 CLI 子命令断言。
 - **验收**:`tools/cf-runner-test.mjs`(wrangler dev + CLI 真进程,7 断言,CI 常跑;api.github.com/zen 实测可达)。
-- **未做**:异步队列(DO 排队,免费额度下同步够用,优先级最低)、R2→沙箱输入面、pi-in-VM(L1 重身,quicksand L1 已由 §18 独立落地)。消费面已按 §23 裁定插件化:`extensions/cfworker.ts`。
+- **未做**:异步队列(DO 排队,免费额度下同步够用,优先级最低)、R2→沙箱输入面。~~pi-in-VM~~ **已实现**——§18 的 L1 VM 内跑的就是完整 pi agent(rpc-entry),与 CF runner(纯代码算力)互补。消费面已按 §23 裁定插件化:`extensions/cfworker.ts`。
 
 ---
 
