@@ -1,0 +1,11 @@
+{
+  "_说明": "放 <stateDir>/principals.json(默认 .mastrapi/principals.json)。**key 即访问令牌**(随机长串,别用弱值),票面定义身份与权限。改动即时生效(网关每请求现读),不用重启。与 MASTRAPI_TOKEN 共存:两者都是有效票。",
+  "<bob 的随机令牌>": { "user": "bob", "scope": "chat", "hard_cny": 0.5, "soft_cny": 0.3 },
+  "<只读访客令牌>": { "user": "guest", "scope": "panel" },
+  "_字段说明": {
+    "user": "记账/归因身份名。具名票调用一律以票面 user 入账——请求头自报 user 作废(已验证归因);MASTRAPI_TOKEN 共享票维持自报(存量零变化)",
+    "scope": "panel=只能看面板;chat=可对话/派单/用模型(默认);admin=全部(含网关配置面)",
+    "hard_cny": "日预算硬顶(元,本地零点重置)。预检式:达顶后拒下一笔 429(进行中的一笔不可撤销,最多越顶一笔)",
+    "soft_cny": "日软线(元):越过当天发一条 budget.soft 域事件(面板可见,每人每天至多一条)"
+  }
+}

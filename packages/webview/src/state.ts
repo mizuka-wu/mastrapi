@@ -81,7 +81,16 @@ export interface PanelState {
   usageSummary: UsageGroup[];
   recentEvents: EventRow[];
   triggers: TriggerView[];
+  budgets: BudgetRow[];
   detail?: TicketDetail;
+}
+
+/** M9: per-user daily budget water level (from principals.json). */
+export interface BudgetRow {
+  user: string;
+  used: number;
+  hard: number | null;
+  soft: number | null;
 }
 
 /** One row of the M8 trigger queue (event → two-stage filter → Router). */
@@ -110,7 +119,7 @@ function isSameDay(iso: string, sinceMs: number): boolean {
   return Number.isFinite(t) && t >= sinceMs;
 }
 
-export function buildState(engine: Engine, ticketId?: string): PanelState {
+export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow[] = []): PanelState {
   const tickets: TicketRow[] = engine.listTickets();
   const listed = new Set(tickets.map((t) => t.id));
 
@@ -207,6 +216,7 @@ export function buildState(engine: Engine, ticketId?: string): PanelState {
     triggers: engine
       .listTriggers(20)
       .map(({ id, ts, source, kind, status, verdict_by, verdict, ticket_id }) => ({ id, ts, source, kind, status, verdict_by, verdict, ticket_id })),
+    budgets,
     ...(detail ? { detail } : {}),
   };
 }

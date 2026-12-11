@@ -17,7 +17,7 @@ const HTML_HEADERS = {
  * snapshot and the SSE event tail. Returns false for anything else so the host
  * server can keep handling its own routes.
  */
-export function mountPanel(engine: Engine): PanelRouter {
+export function mountPanel(engine: Engine, opts: { budgets?: () => { user: string; used: number; hard: number | null; soft: number | null }[] } = {}): PanelRouter {
   return (req, res, url) => {
     const path = url.pathname;
     const isPanel = path === "/panel" || path === "/panel/" || path === "/panel/index.html";
@@ -30,7 +30,7 @@ export function mountPanel(engine: Engine): PanelRouter {
       const ticket = url.searchParams.get("ticket") ?? undefined;
       let body: string;
       try {
-        body = JSON.stringify(buildState(engine, ticket));
+        body = JSON.stringify(buildState(engine, ticket, opts.budgets?.() ?? []));
       } catch (err) {
         res.writeHead(500, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: String((err as Error)?.message ?? err) }));
@@ -58,4 +58,4 @@ export function mountPanel(engine: Engine): PanelRouter {
 }
 
 export type { EventRow, RawEventRow } from "./events.ts";
-export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow, TriggerView } from "./state.ts";
+export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow, TriggerView, BudgetRow } from "./state.ts";

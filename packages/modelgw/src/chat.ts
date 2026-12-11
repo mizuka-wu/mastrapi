@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { APICallError, generateText, streamText, type LanguageModel } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import type { LedgerRecord } from "@mastrapi/core";
+import { principalOf, type LedgerRecord } from "@mastrapi/core";
 import type { AliasConfig, GwConfig } from "./config.ts";
 import { mapFinishReason, toModelMessages, toOpenAiUsage, toToolChoice, toToolSet, type OpenAiUsageJson } from "./translate.ts";
 
@@ -18,6 +18,8 @@ export interface Attribution {
 export interface ChatDeps {
   config: GwConfig;
   recordLedger: (rec: LedgerRecord) => void;
+  /** M9 执法依赖:某人今日累计成本(元)。给了才可能触发 hard 预算拒单。 */
+  dayCost?: (user: string) => number;
 }
 
 const modelCache = new Map<string, LanguageModel>();
@@ -116,6 +118,13 @@ async function runChat(deps: ChatDeps, bodyBuf: Buffer, gwId: string, started: n
     return sendError(res, 400, "invalid JSON body");
   }
   const attr = parseAttribution(req.headers["x-mastrap-attribution"] as string | undefined);
+  // M9:具名票=已验证归因(自报 header 作废);legacy 共享票维持自报,存量零变化。硬预算在派单前执法。
+  const principal = principalOf(req);
+  if (principal && !principal.legacy) attr.user = principal.user;
+  if (principal?.hardCny !== undefined && deps.dayCost) {
+    const used = deps.dayCost(principal.user);
+    if (used >= principal.hardCny) return sendError(res, 429, `日预算耗尽:${principal.user} 已用 ${used.toFixed(4)} ≥ ${principal.hardCny} 元(本地零点重置)`);
+  }
   const aliasKey = typeof body.model === "string" && deps.config.aliases[body.model] ? body.model : deps.config.default_alias;
   const alias = deps.config.aliases[aliasKey];
   if (!alias) return sendError(res, 404, `no alias configured for model "${String(body.model)}"`);

@@ -522,3 +522,15 @@ DSH 语义的最后一块移植：**没人交代时它也在干活，且 ignore 
 - **Watchdog**：同轮巡检 `stalledAssignments`——running 工单以 **session JSONL mtime 为进展证据**（agent 每轮写会话树，停更=可疑），阈值 `stall_minutes`（默认 20）。事件 kind=watchdog **免过滤直审**（卡死告警不允许被过滤器吞），Router 拿 task_status 判断诊断/等待/问人。
 - 面板新增 Trigger 事件流表：处置/判决者/省账统计（"ignore N 次零 Router token"），主动性第一次可见可审计。
 - **未做（明示）**：观察源插件（群聊监控、CI webhook→trigger 胶水）按需拼装；预算执法/per-user 凭证属 M9 不在本轮。验收 `tools/trigger-test.mjs`（7 场景，CI 常跑）。
+
+## 29. M9 自控：具名凭证 + 预算执法（2026-12-12 落地）
+
+多人开放的两块前置地基：**归因从申报值变验证值**、**花钱从有账到能拦**。
+
+- **principals.json（stateDir）**：`{ "<token>": {user, scope?, hard_cny?, soft_cny?} }`。key 即令牌;与 `MASTRAPI_TOKEN` 共存（legacy 共享票=user local/admin/**不覆盖自报归因**,存量零变化）。每请求现读=改票不重启。
+- **已验证归因**：具名票过闸后 `Principal` 挂 request;模型端点归因、chat/submit 的 user、webapp 入站归属全部**以票面为准**，自报 header 作废。审计上第一次可以说"这条账就是这个人的"。
+- **scope 卡访问面**：panel(1)<chat(2)<admin(3)，路径分面板类/其余;只读访客票碰模型端点=403,一分钱都烧不出。
+- **hard 预算（执法）**：网关转发**前**预检 `dayCost(user) >= hard_cny` → 429（OpenAI 错误形态,不进 ledger=零模型流量）。预检语义=达顶后拒下一笔,进行中的一笔不可撤销,最多越顶一笔——明确写死,不装"实时熔断"。
+- **soft 预算（报警）**：ledger 是全部模型成本唯一收口,挂账后查软线;`budget.soft` 域事件**每人每天恰一条**（domain_events 自身即去重状态,零新表）,面板水位同步。
+- **面板**：预算水位条（红=越 hard、黄=越 soft、绿=安全,soft 刻度线内嵌）。
+- **未做（明示）**：跨进程持久 soft 状态重启后当日可重发一条（可接受）;ModelQueue 优先级/抢占（交互优先于后台）仍是挂账;票的生成/吊销 CLI 助手未做（直接编辑文件）。验收 `tools/quota-test.mjs`（5 组,CI 常跑）。

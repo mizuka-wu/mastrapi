@@ -11,6 +11,8 @@ export interface GwDeps {
   config: GwConfig;
   reload: () => GwConfig;
   recordLedger: (rec: LedgerRecord) => void;
+  /** M9 hard-budget enforcement input (see ChatDeps). */
+  dayCost?: (user: string) => number;
   /** Extra routes (daemon admin API). Return true when the request was handled. */
   admin?: (req: http.IncomingMessage, res: http.ServerResponse, url: URL) => boolean | Promise<boolean>;
   /** Optional static-Bearer gate covering every route except /admin/health (model endpoints included — an open gateway invites token burn). */

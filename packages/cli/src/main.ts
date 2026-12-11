@@ -3,8 +3,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, type TicketRow } from "@mastrapi/core";
-import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig } from "@mastrapi/modelgw";
+import { Engine, principalOf, type TicketRow } from "@mastrapi/core";
+import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type PrincipalDef } from "@mastrapi/modelgw";
 import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
 import { mountPanel } from "@mastrapi/webview";
 import { Router, Triage } from "@mastrapi/router";
@@ -50,6 +50,11 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 }
 
 async function adminRouter(engine: Engine, router: Router | undefined, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+  /** 具名票 → 已验证 user;legacy/无票 → undefined(沿用自报,存量零变化) */
+  const verifiedUser = (req: IncomingMessage): string | undefined => {
+    const p = principalOf(req);
+    return p && !p.legacy ? p.user : undefined;
+  };
   if (req.method === "POST" && url.pathname === "/v1/chat") {
     if (!router) {
       sendJson(res, 503, { error: "router alias not configured in gw.json" });
@@ -70,7 +75,7 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
     const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
     try {
       const r = await router.chat(
-        { session: str(raw.session) ?? "default", user: str(raw.user) ?? "local", channel: str(raw.channel) ?? "chat" },
+        { session: str(raw.session) ?? "default", user: verifiedUser(req) ?? str(raw.user) ?? "local", channel: str(raw.channel) ?? "chat" },
         message,
       );
       sendJson(res, 200, r);
@@ -93,7 +98,7 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       return true;
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-    const r = engine.submit({ text, user: str(raw.user), channel: str(raw.channel), alias: str(raw.alias), envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo) });
+    const r = engine.submit({ text, user: verifiedUser(req) ?? str(raw.user), channel: str(raw.channel), alias: str(raw.alias), envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo) });
     sendJson(res, 201, { ok: true, ...r });
     return true;
   }
@@ -159,6 +164,24 @@ function printReport(ticket: TicketRow): void {
   console.log(`\n=== report ${ticket.id} (${ticket.stage}) ===\n${ticket.report ?? ""}\n`);
 }
 
+/** principals.json:具名票表(token→{user,scope,hard_cny,soft_cny})。每次现读,改文件不重启生效。 */
+function loadPrincipals(stateDir: string): Record<string, PrincipalDef> {
+  try {
+    return JSON.parse(readFileSync(join(stateDir, "principals.json"), "utf8")) as Record<string, PrincipalDef>;
+  } catch {
+    return {};
+  }
+}
+
+function panelBudgets(engine: Engine, principals: () => Record<string, PrincipalDef>) {
+  const rows: { user: string; used: number; hard: number | null; soft: number | null }[] = [];
+  for (const def of Object.values(principals())) {
+    if (rows.some((r) => r.user === def.user)) continue;
+    rows.push({ user: def.user, used: Number(engine.dayCost(def.user).toFixed(4)), hard: def.hard_cny ?? null, soft: def.soft_cny ?? null });
+  }
+  return rows;
+}
+
 async function cmdStart(): Promise<void> {
   const engine = new Engine(stateDir);
   let config: GwConfig = ensureGwConfig(gwPath);
@@ -180,7 +203,9 @@ async function cmdStart(): Promise<void> {
   const execs = new ExecRegistry();
   // 插件自有 HTTP 路由(/v1/ext/<plugin>/…):webapp 渠道等 webhook 型接入的入站面
   const extHttp = new ExtHttpRegistry();
-  const panelRouter = mountPanel(engine);
+  // M9 具名票面:token→已验证身份+scope+预算(文件改动即时生效,不用重启)
+  const principals = () => loadPrincipals(stateDir);
+  const panelRouter = mountPanel(engine, { budgets: () => panelBudgets(engine, principals) });
   const router = config.aliases.router
     ? new Router({ engine, db: engine.db, gwBaseUrl: `http://127.0.0.1:${config.port}/v1`, alias: "router", execs })
     : undefined;
@@ -222,8 +247,18 @@ async function cmdStart(): Promise<void> {
       config = ensureGwConfig(gwPath);
       return config;
     },
-    recordLedger: (rec) => engine.recordLedger(rec),
-    auth: makeAuthGate(process.env.MASTRAPI_TOKEN),
+    recordLedger: (rec) => {
+      engine.recordLedger(rec);
+      // 软预算:ledger 是所有模型成本的唯一收口,报警挂这里最准(每人每天至多一条)
+      if (rec.user) {
+        const def = Object.values(principals()).find((d) => d.user === rec.user);
+        if (def?.soft_cny && engine.maybeSoftBudget(rec.user, def.soft_cny)) {
+          console.log(`budget: ${rec.user} 越过软预算 ${def.soft_cny}(已用 ${engine.dayCost(rec.user).toFixed(4)})`);
+        }
+      }
+    },
+    dayCost: (u) => engine.dayCost(u),
+    auth: makeAuthGate(process.env.MASTRAPI_TOKEN, principals),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
       panelRouter(req, res, url) || (await extHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url),
@@ -232,6 +267,11 @@ async function cmdStart(): Promise<void> {
   writeFileSync(pidPath, String(process.pid));
   console.log(`mastrapi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
   if (process.env.MASTRAPI_TOKEN) console.log("auth: MASTRAPI_TOKEN 生效(除 /admin/health 外全部路由需 Bearer/cookie)");
+  {
+    const defs = principals();
+    const n = Object.keys(defs).length;
+    if (n > 0) console.log(`auth: principals.json ${n} 张具名票(${Object.values(defs).map((d) => `${d.user}:${d.scope ?? "chat"}${d.hard_cny ? ` ¥${d.hard_cny}/日` : ""}`).join(", ")})· 归因以票面为准`);
+  }
   if (extHost) void extHost.start();
   // M8 主动性:triage.json {enabled,rules,filter_alias,poll_ms,stall_minutes}。
   // 默认开:规则层(状态文件)+ watchdog(20min 停顿);配 filter_alias 后有廉价模型闸。

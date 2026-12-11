@@ -64,8 +64,8 @@
   <rect x="40" y="360" width="668" height="84" class="gw"/>
   <text x="54" y="382" class="t">ModelGW —— OpenAI 兼容网关（同 server 承载全部 HTTP 面）</text>
   <text x="54" y="402" class="s">· alias→provider，class 模型分类 · MASTRAPI_TOKEN 一闸盖住所有路由（模型端点同闸）</text>
-  <text x="54" y="420" class="s">· purpose 标注：router / worker / summary…　· 不经网关的调用 = 计量盲区（须收口）</text>
-  <text x="54" y="436" class="s">packages/modelgw + cf/runner（L2 算力插件侧为 extensions/cfworker）</text>
+  <text x="54" y="420" class="s">· principals.json 具名票=已验证归因 + scope + hard 预算预检 429（M9）　· purpose 标注：router / worker / filter…</text>
+  <text x="54" y="436" class="s">· 不经网关的调用 = 计量盲区（须收口）　packages/modelgw + cf/runner</text>
   <rect x="736" y="360" width="340" height="84" class="gw"/>
   <text x="750" y="382" class="t">ledger 台账（自建，不依赖 magpie）</text>
   <text x="750" y="402" class="s">token·成本·耗时 按 user×channel×purpose×class×transport</text>

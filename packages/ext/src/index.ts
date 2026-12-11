@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import type { Engine } from "@mastrapi/core";
+export { principalOf } from "@mastrapi/core"; // 插件从 @mastrapi/ext 拿得到已验证身份,不必直依赖 core
 
 /**
  * Extension protocol v2. The v1 surface (submit/cron/channel/onStop/log/stateDir) is

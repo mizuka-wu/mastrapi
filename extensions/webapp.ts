@@ -1,4 +1,5 @@
 import type { ServerResponse } from "node:http";
+import { principalOf } from "@mastrapi/ext";
 import type { ExtApi } from "@mastrapi/ext";
 
 interface WebappConfig {
@@ -73,7 +74,8 @@ export default function setup(api: ExtApi, config: WebappConfig): void {
       if (!SESSION_RE.test(session) || !text) return json(res, 400, { error: "session + text required" });
       json(res, 202, { accepted: true });
       // 回复与任务报告都经 send() 落回该 session 的 SSE,这里不阻塞等 Router
-      void ingest({ target: session, user, text }).catch((e) => console.error("webapp ingest:", e));
+      // M9:登录过具名票的浏览器以票面身份归因(验证值);未登录/legacy 维持配置声明值
+      void ingest({ target: session, user: principalOf(req)?.user ?? user, text }).catch((e) => console.error("webapp ingest:", e));
       return true;
     },
   });

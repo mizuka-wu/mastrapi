@@ -70,6 +70,10 @@ a { color: #8ab4ff; }
     <table id="usage"><thead><tr>
       <th>user</th><th>channel</th><th>purpose</th><th>class</th><th>transport</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">cost</th>
     </tr></thead><tbody></tbody></table>
+    <h2 style="margin-top:18px">用量预算水位 <span class="dim">(principals.json 具名票 · hard 达顶网关拒单 429)</span></h2>
+    <table id="budgets"><thead><tr>
+      <th>user</th><th>今日已用</th><th>水位</th><th>软线</th><th>硬顶</th>
+    </tr></thead><tbody></tbody></table>
     <h2 style="margin-top:18px">Trigger 事件流 <span class="dim">(主动事件 · 规则/模型两级过滤 · watchdog 巡检)</span></h2>
     <div id="tstats" class="dim"></div>
     <table id="triggers"><thead><tr>
@@ -224,6 +228,26 @@ function renderTriggers(rows) {
   });
   $("tstats").textContent = "窗口内 ignore " + ig + "（规则 " + igRule + " · 模型 " + igModel + " · 零 Router token） · routed " + ro + "（送审 Router）";
 }
+function renderBudgets(rows) {
+  var tb = $("budgets").querySelector("tbody");
+  tb.innerHTML = "";
+  (rows || []).forEach(function (r) {
+    var lim = r.hard != null ? r.hard : r.soft;
+    var pct = lim ? Math.min(100, Math.round((r.used / lim) * 100)) : 0;
+    var color = r.hard != null && r.used >= r.hard ? "#e5534b" : r.soft != null && r.used >= r.soft ? "#d29922" : "#3fb950";
+    var tr = document.createElement("tr");
+    tr.innerHTML =
+      "<td>" + esc(r.user) + "</td>" +
+      '<td class="num">' + r.used.toFixed(4) + "</td>" +
+      '<td style="min-width:140px"><div style="background:#21262d;border-radius:3px;height:10px;position:relative">' +
+      '<div style="background:' + color + ";width:" + pct + '%;height:10px;border-radius:3px"></div>' +
+      (r.soft != null && lim ? '<div style="position:absolute;top:-2px;left:' + Math.min(100, (r.soft / lim) * 100) + '%;width:2px;height:14px;background:#d29922"></div>' : "") +
+      "</div></td>" +
+      '<td class="num">' + (r.soft != null ? r.soft : "—") + "</td>" +
+      '<td class="num">' + (r.hard != null ? r.hard : "—") + "</td>";
+    tb.appendChild(tr);
+  });
+}
 function refresh() {
   fetch("/panel/state")
     .then(function (r) { return r.json(); })
@@ -232,6 +256,7 @@ function refresh() {
       renderTickets(s.tickets);
       renderUsage(s.usageSummary);
       renderTriggers(s.triggers);
+      renderBudgets(s.budgets);
     })
     .catch(function () {});
 }

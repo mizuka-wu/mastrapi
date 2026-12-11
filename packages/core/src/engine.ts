@@ -304,6 +304,31 @@ export class Engine {
     }
   }
 
+  // ------- 预算(M9) -------
+
+  /** 本地日切口的累计成本(元)。ts 存 UTC ISO,lexicographic 比较成立。 */
+  dayCost(user: string): number {
+    const start = new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
+    const row = typed<{ c: number }>(this.db.prepare("SELECT COALESCE(SUM(cost),0) AS c FROM usage_ledger WHERE user=? AND ts>=?"), user, start);
+    return row?.c ?? 0;
+  }
+
+  /**
+   * 软预算报警,每人每天至多一条(domain_events 即去重状态,零新表)。
+   * 返回是否刚发出(调用方据此打日志)。
+   */
+  maybeSoftBudget(user: string, softCny: number): boolean {
+    if (!(softCny > 0) || this.dayCost(user) < softCny) return false;
+    const start = new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
+    const seen = typed<{ n: number }>(
+      this.db.prepare("SELECT COUNT(*) AS n FROM domain_events WHERE type='budget.soft' AND subject=? AND ts>=?"),
+      `user:${user}`, start,
+    );
+    if ((seen?.n ?? 0) > 0) return false;
+    this.emit("budget.soft", `user:${user}`, { used: Number(this.dayCost(user).toFixed(4)), soft: softCny });
+    return true;
+  }
+
   // ------- trigger queue(M8:主动事件驱动 + 两级过滤) -------
 
   /**

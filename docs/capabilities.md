@@ -40,6 +40,8 @@
 | --- | --- | --- |
 | token 台账全自建 | user×channel×purpose×model_class×transport 五维归因，不依赖 magpie | 核心环断言 + 面板用量表 |
 | 鉴权面 | `MASTRAPI_TOKEN` 一闸全路由（模型端点同闸防白嫖）；Bearer + httpOnly cookie + 面板弹层 | `auth-test.mjs` + 活体浏览器 |
+| 具名凭证（M9） | `principals.json`：token→已验证 user；scope 三级（panel/chat/admin）卡访问面；归因以票面为准、自报 header 作废；legacy 共享票存量零变化 | `quota-test.mjs` |
+| 预算执法（M9） | hard：网关转发前预检，达顶拒下一笔 429（零模型流量）；soft：ledger 收口处每日一条 `budget.soft` 域事件；面板水位条 | `quota-test.mjs` |
 | MCP 门面 | magpie 等 MCP 客户端反向接入，Bearer 透传 | `mcp-smoke-test.mjs` |
 | 治理 | 终态会话 GC（默认 30 天，留产物）、L1 内存底线预检排队 | `gc-mem-test.mjs` |
 
@@ -55,15 +57,15 @@
 
 ## B. 距离"数字员工"的真实差距
 
-> 结论先行（2026-12-12 更新）：**主动性闭环已落地（M8）——"没人交代时它在巡检，ignore 一条不花钱"**。剩余身份级缺口收敛为两件：**预算执法**与 **per-user 凭证**。
+> 结论先行（2026-12-12 二次更新）：**三大身份级差距全部合拢（M8 主动性、M9 预算执法、M9 具名凭证）**。"数字员工"的机制面已齐；剩余是深化与运营：面板二期、常驻运维、端点调度、渠道与观察源拼装。
 
 ### 高优先（数字员工身份级）
 
-| # | 差距 | 现状 vs 目标 | 建议做法 |
-| --- | --- | --- | --- |
-| 1 | ~~主动找活闭环~~ **已落地（M8）** | trigger_queue + 两级过滤 + Watchdog 已上线（见 A 节）。残余仅是拼装活：群聊监控/CI 回调等**观察源插件**按需写（`api.trigger` 入口已备） | 观察源=普通 ext 插件，一例 30 行 |
-| 2 | **预算与配额执行** | 现状：ledger 只**计量**，无**执法**——无 per-user 配额、无 soft/hard 预算、超支不拦 | ledger 上盖 quota 表：per user/channel 日预算 soft 告警（Router 提示）/ hard 拒单；ModelQueue 优先级（交互抢占后台） |
-| 3 | **per-user 凭证** | 现状：单共享 `MASTRAPI_TOKEN`；user/channel 归因是**申报值**（渠道自报），非验证值 | token→user 映射表；渠道 inbound 携带的 userid 与凭证绑定校验；面板按人隔离视图 |
+| # | 差距 | 现状 |
+| --- | --- | --- |
+| 1 | ~~主动找活闭环~~ ✅ M8 | trigger_queue + 两级过滤 + Watchdog；残余=观察源插件按需拼装（`api.trigger` 入口已备） |
+| 2 | ~~预算与配额执行~~ ✅ M9 | hard 预检 429 / soft 每日一条 / 面板水位。挂账：ModelQueue 优先级（交互抢占后台）——单用户下 slot+BusyError 排队已够用 |
+| 3 | ~~per-user 凭证~~ ✅ M9 | `principals.json` 具名票=已验证归因 + scope 访问面。挂账：票的生成/吊销 CLI 助手（现在直接编辑文件） |
 
 ### 中优先（运维与省 token 深化）
 
@@ -86,7 +88,7 @@
 
 ## C. 建议路线图（按差距编号）
 
-1. ~~M8 主动性~~ ✅ **已完成 2026-12-12**：trigger_queue + 两级过滤 + watchdog（`trigger-test.mjs` CI）。
-2. **M9 自控**：quota/budget 执法 + ModelQueue 优先级 + per-user token —— 多人开放的前置条件。
-3. **M10 面板二期**：Execution 瀑布 + Audit 导出 + 预算水位（数据都在 ledger，纯前端工作量）。
-4. 之后按使用反馈穿插：观察源插件（群聊监控/CI→trigger）、端点调度、渠道补测、GitButler 实战。
+1. ~~M8 主动性~~ ✅ **已完成**：trigger_queue + 两级过滤 + watchdog。
+2. ~~M9 自控~~ ✅ **已完成**：principals.json 具名票（已验证归因+scope）+ hard/soft 预算执法。
+3. **M10 面板二期**：Execution 瀑布 + Audit 导出 + 预算历史曲线（数据都在 ledger/domain_events，纯前端工作量）。
+4. 之后按使用反馈穿插：ModelQueue 优先级、观察源插件（群聊监控/CI→trigger）、launchd 常驻、端点调度 fallback、渠道补测、GitButler 实战。
