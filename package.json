@@ -8,7 +8,10 @@
   },
   "scripts": {
     "daemon": "node packages/cli/src/main.ts start",
-    "mastrapi": "node packages/cli/src/main.ts"
+    "mastrapi": "node packages/cli/src/main.ts",
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs",
+    "docs:preview": "vitepress preview docs"
   },
   "devDependencies": {
     "@larksuiteoapi/node-sdk": "^1.50.0",

@@ -38,11 +38,13 @@ node packages/cli/src/main.ts show tkt_xxx  # 时间线/归属/台账/报告
 
 ## 3. 选配算力
 
-???+ tip "L1 沙箱（quicksand）"
-    装好 quicksand 与本地 Alpine virt 镜像后，`MASTRAPI_SANDBOX=1` 启动 daemon，`submit --sandbox` 即进真 VM（独立内核，9p 回传产物）。实测 4 并发单工单 5.2s、收工 qemu 归零。
+::: tip L1 沙箱（quicksand）
+装好 quicksand 与本地 Alpine virt 镜像后，`MASTRAPI_SANDBOX=1` 启动 daemon，`submit --sandbox` 即进真 VM（独立内核，9p 回传产物）。实测 4 并发单工单 5.2s、收工 qemu 归零。
+:::
 
-??? tip "Cloudflare 远程算力（免费额度）"
-    `cf/runner` 用 wrangler 部署（Code Mode，Dynamic Worker 无 eval），`.mastrapi/extensions.json` 启用 `cfworker` 后 Router 自动挂出 `remote_exec` 工具——便宜计算不派 worker。调试面：`mastrapi cf health|submit|status|get`。
+::: tip Cloudflare 远程算力（免费额度）
+`cf/runner` 用 wrangler 部署（Code Mode，Dynamic Worker 无 eval），`.mastrapi/extensions.json` 启用 `cfworker` 后 Router 自动挂出 `remote_exec` 工具——便宜计算不派 worker。调试面：`mastrapi cf health|submit|status|get`。
+:::
 
 ## 4. 托管仓库 + wiki + 多 agent 代码
 
