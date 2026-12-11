@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
@@ -71,6 +71,20 @@ export interface AssignmentRow {
   tokens_in: number;
   tokens_out: number;
   cost: number;
+}
+
+export interface TriggerQueueRow {
+  id: string;
+  ts: string;
+  source: string;
+  kind: string;
+  key: string | null;
+  text: string;
+  status: "pending" | "ignored" | "routed" | "failed";
+  verdict: string | null;
+  verdict_by: string | null;
+  ticket_id: string | null;
+  next_ts: string | null;
 }
 
 export class BusyError extends Error {}
@@ -288,6 +302,78 @@ export class Engine {
             .run(new Date(Date.now() + backoffMs).toISOString(), String((err as Error)?.message ?? err), row.id);
         });
     }
+  }
+
+  // ------- trigger queue(M8:主动事件驱动 + 两级过滤) -------
+
+  /**
+   * 外部事件入队等 Router 注意。key 去重:同 key 尚在 pending、或自 `sameSince`
+   * 以来已处理过(=watchdog 的"同一进展点只报警一次")即吞掉。
+   */
+  addTrigger(input: { source: string; kind: string; text: string; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean } {
+    if (input.key) {
+      const dup = typed<{ id: string }>(
+        this.db.prepare("SELECT id FROM trigger_queue WHERE key=? AND (status='pending' OR ts>=?)"),
+        input.key,
+        input.sameSince ?? new Date(Date.now() - 300_000).toISOString(),
+      );
+      if (dup) return { triggerId: dup.id, deduped: true };
+    }
+    const triggerId = uid("evt");
+    this.db.prepare("INSERT INTO trigger_queue(id,ts,source,kind,key,text,status) VALUES(?,?,?,?,?,?,?)")
+      .run(triggerId, now(), input.source, input.kind, input.key ?? null, input.text, "pending");
+    this.emit("trigger.enqueued", `evt:${triggerId}`, { source: input.source, kind: input.kind });
+    return { triggerId, deduped: false };
+  }
+
+  triageTrigger(id: string, status: "ignored" | "routed" | "failed", verdict: string, verdictBy: string, ticketId?: string): void {
+    this.db.prepare("UPDATE trigger_queue SET status=?, verdict=?, verdict_by=?, ticket_id=? WHERE id=?")
+      .run(status, verdict.slice(0, 400), verdictBy, ticketId ?? null, id);
+    this.emit("trigger.triaged", `evt:${id}`, { status, verdict_by: verdictBy, ticket: ticketId ?? null });
+  }
+
+  /** 瞬时失败(如 gw 抖动)退回 pending 带退避,事件不丢。 */
+  retryTrigger(id: string, afterMs: number): void {
+    this.db.prepare("UPDATE trigger_queue SET next_ts=? WHERE id=?").run(new Date(Date.now() + afterMs).toISOString(), id);
+  }
+
+  pendingTriggers(limit = 8): TriggerQueueRow[] {
+    return typedAll<TriggerQueueRow>(
+      this.db.prepare("SELECT * FROM trigger_queue WHERE status='pending' AND (next_ts IS NULL OR next_ts<=?) ORDER BY id LIMIT ?"),
+      now(), limit,
+    );
+  }
+
+  listTriggers(limit = 30): TriggerQueueRow[] {
+    return typedAll<TriggerQueueRow>(this.db.prepare("SELECT * FROM trigger_queue ORDER BY ts DESC, id DESC LIMIT ?"), limit);
+  }
+
+  /**
+   * Watchdog 信号:running 中的 assignment,以 session JSONL 最新 mtime 为进展证据
+   * (agent 每轮写会话文件;长时间停更 = 卡死/挂等的可疑信号)。started_ts 兜底。
+   */
+  stalledAssignments(stallMs: number): { id: string; ticket_id: string; title: string; started_ts: string; progress_ts: string; stall_ms: number }[] {
+    if (!(stallMs > 0)) return [];
+    const rows = typedAll<{ id: string; started_ts: string | null; session_dir: string | null; ticket_id: string; title: string }>(
+      this.db.prepare("SELECT a.id,a.started_ts,a.session_dir,a.ticket_id,t.title FROM assignment a JOIN ticket t ON t.id=a.ticket_id WHERE a.status='running'"),
+    );
+    const out: { id: string; ticket_id: string; title: string; started_ts: string; progress_ts: string; stall_ms: number }[] = [];
+    for (const a of rows) {
+      let prog = Date.parse(a.started_ts ?? now());
+      if (a.session_dir && existsSync(a.session_dir)) {
+        for (const f of readdirSync(a.session_dir)) {
+          try {
+            const m = statSync(join(a.session_dir, f)).mtimeMs;
+            if (m > prog) prog = m;
+          } catch {
+            /* raced delete: ignore */
+          }
+        }
+      }
+      const stall = Date.now() - prog;
+      if (stall >= stallMs) out.push({ id: a.id, ticket_id: a.ticket_id, title: a.title, started_ts: a.started_ts ?? "", progress_ts: new Date(prog).toISOString(), stall_ms: stall });
+    }
+    return out;
   }
 
   // ------- read views -------

@@ -7,7 +7,7 @@ import { Engine, type TicketRow } from "@mastrapi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig } from "@mastrapi/modelgw";
 import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
 import { mountPanel } from "@mastrapi/webview";
-import { Router } from "@mastrapi/router";
+import { Router, Triage } from "@mastrapi/router";
 import { ChannelManager } from "@mastrapi/channel";
 import { RepoFs } from "@mastrapi/repofs";
 import { ExecRegistry, ExtHttpRegistry, ExtensionHost } from "@mastrapi/ext";
@@ -94,6 +94,25 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
     const r = engine.submit({ text, user: str(raw.user), channel: str(raw.channel), alias: str(raw.alias), envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo) });
+    sendJson(res, 201, { ok: true, ...r });
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/trigger") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const text = typeof raw.text === "string" ? raw.text : "";
+    const kind = typeof raw.kind === "string" ? raw.kind : "";
+    if (!text || !kind) {
+      sendJson(res, 400, { error: "kind and text required" });
+      return true;
+    }
+    const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+    const r = engine.addTrigger({ source: str(raw.source) ?? "api", kind, text, key: str(raw.key) });
     sendJson(res, 201, { ok: true, ...r });
     return true;
   }
@@ -214,9 +233,30 @@ async function cmdStart(): Promise<void> {
   console.log(`mastrapi daemon on 127.0.0.1:${config.port} · state ${stateDir} · recovered ${recovered}`);
   if (process.env.MASTRAPI_TOKEN) console.log("auth: MASTRAPI_TOKEN 生效(除 /admin/health 外全部路由需 Bearer/cookie)");
   if (extHost) void extHost.start();
+  // M8 主动性:triage.json {enabled,rules,filter_alias,poll_ms,stall_minutes}。
+  // 默认开:规则层(状态文件)+ watchdog(20min 停顿);配 filter_alias 后有廉价模型闸。
+  const triageCfg = ((): { enabled?: boolean; rules?: unknown[]; filter_alias?: string; poll_ms?: number; stall_minutes?: number } => {
+    try {
+      return JSON.parse(readFileSync(join(stateDir, "triage.json"), "utf8")) as never;
+    } catch {
+      return {};
+    }
+  })();
+  const triage = new Triage(engine, router, {
+    gwBaseUrl: `http://127.0.0.1:${config.port}/v1`,
+    filterAlias: triageCfg.filter_alias,
+    rules: triageCfg.rules as never,
+    pollMs: triageCfg.poll_ms ?? 5000,
+    stallMs: (triageCfg.stall_minutes ?? 20) * 60_000,
+  });
+  if (triageCfg.enabled !== false) {
+    triage.start();
+    console.log(`triage: 事件过滤 + watchdog(停顿 ${triageCfg.stall_minutes ?? 20} 分钟)${triageCfg.filter_alias ? ` · 过滤模型 ${triageCfg.filter_alias}` : " · 仅规则层"} · ${triageCfg.rules?.length ?? 0} 条规则`);
+  }
 
   const shutdown = (): void => {
     extHost?.stop();
+    triage.stop();
     void supervisor.shutdown().finally(() => {
       engine.stopLoop();
       server.close();
@@ -271,6 +311,28 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
     return;
   }
   console.log(`ticket ${String(body.ticketId)} (assignment ${String(body.assignmentId)})`);
+}
+
+async function cmdTrigger(args: string[], flags: Record<string, string>): Promise<void> {
+  const text = args.join(" ");
+  if (!text) {
+    console.error('usage: mastrapi trigger <text> [--kind k] [--source s] [--key k]');
+    process.exitCode = 1;
+    return;
+  }
+  const port = gwFilePort() ?? readGwPort();
+  const res = await fetch(`http://127.0.0.1:${port}/v1/trigger`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text, kind: flags.kind ?? "manual", source: flags.source ?? "cli", key: flags.key }),
+  });
+  const body = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    console.error("trigger failed:", JSON.stringify(body));
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`${String(body.deduped ? "去重命中(已有同 key 事件)" : "事件入队")} ${String(body.triggerId)} · 处置见面板 Trigger 表或 mastrapi ls`);
 }
 
 async function cmdWiki(query: string, flags: Record<string, string>): Promise<void> {
@@ -542,6 +604,9 @@ switch (cmd) {
   case "chat":
     await cmdChat(positional.join(" "), flags);
     break;
+  case "trigger":
+    await cmdTrigger(positional, flags);
+    break;
   case "ls":
     cmdLs(flags.stage);
     break;
@@ -564,6 +629,6 @@ switch (cmd) {
     await cmdCf(positional, flags);
     break;
   default:
-    console.log("usage: mastrapi <start|stop|submit [--repo]|chat|ls|show|usage|wiki|repo|integrate|cf health|submit|status|get>");
+    console.log("usage: mastrapi <start|stop|submit [--repo]|chat|trigger|ls|show|usage|wiki|repo|integrate|cf health|status|get>");
     process.exitCode = cmd ? 1 : 0;
 }

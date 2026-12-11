@@ -58,4 +58,4 @@ export function mountPanel(engine: Engine): PanelRouter {
 }
 
 export type { EventRow, RawEventRow } from "./events.ts";
-export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow } from "./state.ts";
+export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow, TriggerView } from "./state.ts";

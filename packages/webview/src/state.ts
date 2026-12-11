@@ -80,7 +80,20 @@ export interface PanelState {
   stageDurations: StageDurationRow[];
   usageSummary: UsageGroup[];
   recentEvents: EventRow[];
+  triggers: TriggerView[];
   detail?: TicketDetail;
+}
+
+/** One row of the M8 trigger queue (event → two-stage filter → Router). */
+export interface TriggerView {
+  id: string;
+  ts: string;
+  source: string;
+  kind: string;
+  status: string;
+  verdict_by: string | null;
+  verdict: string | null;
+  ticket_id: string | null;
 }
 
 const ACTIVE_STAGES: Stage[] = ["open", "queued", "working"];
@@ -191,6 +204,9 @@ export function buildState(engine: Engine, ticketId?: string): PanelState {
     stageDurations,
     usageSummary,
     recentEvents: recentRows.reverse().map(toEvent),
+    triggers: engine
+      .listTriggers(20)
+      .map(({ id, ts, source, kind, status, verdict_by, verdict, ticket_id }) => ({ id, ts, source, kind, status, verdict_by, verdict, ticket_id })),
     ...(detail ? { detail } : {}),
   };
 }

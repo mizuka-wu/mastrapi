@@ -39,7 +39,7 @@
   <text x="54" y="248" class="s">· 决策工具：submit_task / remote_exec / wiki_search / ask_user</text>
   <text x="54" y="264" class="s">· wiki 盘点注入 →「有哪些项目」零 token 直答</text>
   <text x="54" y="280" class="s">· eval 集：假 gw 脚本化 4 场景守决策形态（CI）</text>
-  <text x="54" y="302" class="s">packages/router</text>
+  <text x="54" y="302" class="s">packages/router ｜ M8：Trigger 两级过滤 + Watchdog 巡检</text>
 
   <rect x="408" y="190" width="300" height="128" class="hl"/>
   <text x="422" y="212" class="t">Engine（sqlite 域表状态机）</text>
@@ -78,7 +78,7 @@
   <!-- Extension host -->
   <text x="40" y="476" class="t">④ Extension Host v2（DSH 同构：deepwiki 即 primitives 拼装）</text>
   <rect x="40" y="486" width="1040" height="88" class="box"/>
-  <text x="54" y="508" class="s" font-weight="600">原语：submit · cron（持久排期）· channel · http（插件自有路由/webhook）· exec provider · state · log　｜　权限显式声明 + 依赖拓扑加载 + 周期隔离</text>
+  <text x="54" y="508" class="s" font-weight="600">原语：submit · trigger（过滤队列入队）· cron（持久排期）· channel · http（插件自有路由/webhook）· exec provider · state · log　｜　权限显式声明 + 依赖拓扑加载 + 周期隔离</text>
   <rect x="54"  y="522" width="130" height="36" class="box"/><text x="66"  y="544" class="s">qqbot</text>
   <rect x="196" y="522" width="130" height="36" class="box"/><text x="208" y="544" class="s">feishu</text>
   <rect x="338" y="522" width="130" height="36" class="box"/><text x="350" y="544" class="s">webapp 渠道</text>

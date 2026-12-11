@@ -1,0 +1,14 @@
+{
+  "_说明": "放 <stateDir>/triage.json(默认 .mastrapi/triage.json)。缺省即启用:规则层 + watchdog(20 分钟)。过滤模型走自家网关计量(purpose=filter),配 gw.json 里已有的便宜 alias 即可。",
+  "enabled": true,
+  "poll_ms": 5000,
+  "stall_minutes": 20,
+  "filter_alias": "worker",
+  "_规则说明": "自上而下首条命中即生效;source/kind 精确匹配,match 为文本正则。ignore=直接吞(零模型调用),accept=直接送 Router。全不命中:有 filter_alias 走小模型 YES/NO,没有则送 Router 复核。",
+  "rules": [
+    { "source": "watchdog", "action": "accept", "_说明": "可省略:watchdog 事件天然免过滤直审" },
+    { "kind": "repo.wiki-updated", "action": "ignore", "_说明": "wiki 例行重建完成不用吵 Router" },
+    { "match": "点赞|打卡|早安|广告", "action": "ignore" },
+    { "source": "ci", "action": "accept", "_说明": "CI 事件永远值得看一眼" }
+  ]
+}

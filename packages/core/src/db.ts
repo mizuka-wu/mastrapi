@@ -49,6 +49,12 @@ export function migrate(db: DatabaseSync): void {
     transport TEXT, status TEXT, latency_ms INTEGER, http_status INTEGER,
     cost REAL NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS trigger_queue (
+    id TEXT PRIMARY KEY, ts TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL,
+    key TEXT, text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+    verdict TEXT, verdict_by TEXT, ticket_id TEXT, next_ts TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_trigger_pending ON trigger_queue(status, next_ts);
   CREATE INDEX IF NOT EXISTS idx_assign_ticket ON assignment(ticket_id);
   CREATE INDEX IF NOT EXISTS idx_ledger_ticket ON usage_ledger(ticket);
   CREATE INDEX IF NOT EXISTS idx_ledger_user_day ON usage_ledger(user, ts);

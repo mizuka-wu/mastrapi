@@ -34,6 +34,8 @@ jobs:
         run: node tools/router-eval-test.mjs
       - name: gc + memory precheck (terminal-session sweep, L1 mem gate)
         run: node tools/gc-mem-test.mjs
+      - name: trigger triage + watchdog (two-stage filter zero-cost, dedupe, stall alarm)
+        run: node tools/trigger-test.mjs
       - name: webapp default channel (SSE inbound/report, exact-once, http gate)
         run: node tools/webapp-channel-test.mjs
       - name: cf runner e2e (wrangler dev + CLI, local D1/R2)

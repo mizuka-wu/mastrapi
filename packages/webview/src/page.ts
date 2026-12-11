@@ -70,6 +70,11 @@ a { color: #8ab4ff; }
     <table id="usage"><thead><tr>
       <th>user</th><th>channel</th><th>purpose</th><th>class</th><th>transport</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">cost</th>
     </tr></thead><tbody></tbody></table>
+    <h2 style="margin-top:18px">Trigger 事件流 <span class="dim">(主动事件 · 规则/模型两级过滤 · watchdog 巡检)</span></h2>
+    <div id="tstats" class="dim"></div>
+    <table id="triggers"><thead><tr>
+      <th>ts</th><th>source/kind</th><th>处置</th><th>判决者</th><th>说明</th>
+    </tr></thead><tbody></tbody></table>
     <h2 style="margin-top:18px">项目 Wiki 检索 <span class="dim">(deepwiki 产物 · FTS 三元组,中文可查)</span></h2>
     <form id="wform"><input id="wq" placeholder="哪个项目做过什么 / 模块职责 / 架构关键词" autocomplete="off"><button type="submit">搜索</button></form>
     <div id="whits"></div>
@@ -198,6 +203,27 @@ function showDetail(id) {
       el.textContent = lines.join("\\n");
     });
 }
+function renderTriggers(rows) {
+  var tb = $("triggers").querySelector("tbody");
+  tb.innerHTML = "";
+  var ig = 0, ro = 0, igRule = 0, igModel = 0;
+  (rows || []).forEach(function (r) {
+    if (r.status === "ignored") { ig++; if (r.verdict_by === "rule") igRule++; if (r.verdict_by === "model") igModel++; }
+    if (r.status === "routed") ro++;
+    var tr = document.createElement("tr");
+    var badge = r.status === "ignored" ? '<span class="dim">ignore</span>'
+      : r.status === "routed" ? "routed"
+      : r.status === "failed" ? '<span style="color:#e5534b">failed</span>' : "pending";
+    tr.innerHTML =
+      "<td>" + esc((r.ts || "").slice(11, 19)) + "</td>" +
+      "<td>" + esc(r.source) + " / " + esc(r.kind) + "</td>" +
+      "<td>" + badge + (r.ticket_id ? " → " + esc(r.ticket_id) : "") + "</td>" +
+      "<td>" + esc(r.verdict_by || "") + "</td>" +
+      '<td class="dim" title="' + esc(r.verdict || "") + '">' + esc(String(r.verdict || "").slice(0, 80)) + "</td>";
+    tb.appendChild(tr);
+  });
+  $("tstats").textContent = "窗口内 ignore " + ig + "（规则 " + igRule + " · 模型 " + igModel + " · 零 Router token） · routed " + ro + "（送审 Router）";
+}
 function refresh() {
   fetch("/panel/state")
     .then(function (r) { return r.json(); })
@@ -205,6 +231,7 @@ function refresh() {
       renderStats(s.stats);
       renderTickets(s.tickets);
       renderUsage(s.usageSummary);
+      renderTriggers(s.triggers);
     })
     .catch(function () {});
 }

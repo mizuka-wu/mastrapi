@@ -19,6 +19,8 @@ node packages/cli/src/main.ts start          # 或 pnpm daemon
 
 > 要给别人访问（局域网/隧道）：启动前 `export MASTRAPI_TOKEN=<token>`——全部路由（含模型端点）立即要求 Bearer 或面板弹层输 token；MCP 侧同名 env 透传。不设=完全关闭。其他治理 env：`MASTRAPI_GC_DAYS`（终态会话回收，默认 30）、`MASTRAPI_SLOTS`（并发，默认 4）、`MASTRAPI_MEM_FLOOR_MB`（L1 内存底线，默认 2048）。
 
+> 主动性（默认开启）：外部事件走 `mastrapi trigger <文本> --kind k`（或 HTTP `POST /v1/trigger`、插件 `api.trigger`）进过滤队列，规则→廉价模型→Router 三级递减烧钱；工单卡死由 watchdog 自动报警。行为配置在 `<stateDir>/triage.json`（模板 `docs/triage.example.json`），`{"enabled": false}` 可整体关闭。
+
 ## 2. 接入方式（任选，可叠加）
 
 ### 面板（默认渠道，零配置）

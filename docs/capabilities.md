@@ -25,6 +25,15 @@
 | QQ 官方机器人 | 含任务报告主动推送恰好一次 | `qqbot-mock-test.mjs` |
 | 任意 webhook 渠道 | ext `http` 能力面：插件自有路由，webhook 型渠道可自建 | `ext-v2-test.mjs` |
 
+### 主动性与守护（M8）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| 两级过滤 | 事件队列 `trigger_queue`：规则层（ignore **零模型调用**）→ 廉价模型 YES/NO（`purpose=filter` 入 ledger）→ Router 复核；失败退避不丢事件、key 去重 | `trigger-test.mjs`（7 场景） |
+| Watchdog | running 工单以 session JSONL mtime 为进展证据，停顿超阈值（默认 20 分钟）生成告警事件**免过滤直审**；同一进展点只报一次 | 同上 |
+| 事件三面入队 | `api.trigger` 原语（permission `trigger`，观察者插件入口）/ `POST /v1/trigger` / `mastrapi trigger` | 同上 + `ext-v2` 权限面 |
+| 面板省账视图 | Trigger 事件流：处置/判决者/“ignore N 次零 Router token”统计 | 面板源码（state/page） |
+
 ### 计量 / 审计 / 安全
 
 | 能力 | 说明 | 证据 |
@@ -46,13 +55,13 @@
 
 ## B. 距离"数字员工"的真实差距
 
-> 结论先行：**"交代的事能办完、算得清、可审计、不丢"已经成立**。缺口集中在"**没人交代时它会干什么**"（主动性闭环）与"**花超了它拦得住吗**"（自控），这是 DSH 语义里我们唯一没移植的半边。
+> 结论先行（2026-12-12 更新）：**主动性闭环已落地（M8）——"没人交代时它在巡检，ignore 一条不花钱"**。剩余身份级缺口收敛为两件：**预算执法**与 **per-user 凭证**。
 
 ### 高优先（数字员工身份级）
 
 | # | 差距 | 现状 vs 目标 | 建议做法 |
 | --- | --- | --- | --- |
-| 1 | **主动找活闭环**（DSH Trigger→两级过滤） | 现状：被动接消息 + 定时 cron；每条消息直接进 Router 大模型判断。目标：事件流（仓库更新/群聊监控/CI 结果）先过**廉价预过滤**（本地小模型/规则），ignore 不花钱，accept 才进 Router；Watchdog 定期巡检在飞工单是否卡死 | `api.cron` 已能起 Trigger；缺 filter-first 决策链 + `watchdog` 插件（对 assignment 超时/无进展做升级） |
+| 1 | ~~主动找活闭环~~ **已落地（M8）** | trigger_queue + 两级过滤 + Watchdog 已上线（见 A 节）。残余仅是拼装活：群聊监控/CI 回调等**观察源插件**按需写（`api.trigger` 入口已备） | 观察源=普通 ext 插件，一例 30 行 |
 | 2 | **预算与配额执行** | 现状：ledger 只**计量**，无**执法**——无 per-user 配额、无 soft/hard 预算、超支不拦 | ledger 上盖 quota 表：per user/channel 日预算 soft 告警（Router 提示）/ hard 拒单；ModelQueue 优先级（交互抢占后台） |
 | 3 | **per-user 凭证** | 现状：单共享 `MASTRAPI_TOKEN`；user/channel 归因是**申报值**（渠道自报），非验证值 | token→user 映射表；渠道 inbound 携带的 userid 与凭证绑定校验；面板按人隔离视图 |
 
@@ -77,7 +86,7 @@
 
 ## C. 建议路线图（按差距编号）
 
-1. **M8 主动性**：Trigger 表 + 两级过滤（规则层 + 本地小模型层）+ `watchdog` 插件 —— 让"没人交代时它也在干活，且 ignore 一条不花钱"。
+1. ~~M8 主动性~~ ✅ **已完成 2026-12-12**：trigger_queue + 两级过滤 + watchdog（`trigger-test.mjs` CI）。
 2. **M9 自控**：quota/budget 执法 + ModelQueue 优先级 + per-user token —— 多人开放的前置条件。
 3. **M10 面板二期**：Execution 瀑布 + Audit 导出 + 预算水位（数据都在 ledger，纯前端工作量）。
-4. 之后按使用反馈穿插：端点调度、渠道补测、GitButler 实战。
+4. 之后按使用反馈穿插：观察源插件（群聊监控/CI→trigger）、端点调度、渠道补测、GitButler 实战。

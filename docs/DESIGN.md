@@ -512,3 +512,13 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **D Router eval 集**：`tools/router-eval-test.mjs`——假 gw 按脚本回答，4 场景断言决策形态：派单（tool_call→真落单→回执轮）、模糊输入（零工具澄清）、remote_exec（provider 收到 code/args、不产生工单）、盘点直答（system 含目录注入、零工具）。改 INSTRUCTIONS 不再是盲飞。
 - **E 长跑治理**：`engine.gcWorkerSessions(days)` 启动时清终态(ready/failed/ended)超期 `workers/<id>/session`（会话已由 archive 入仓，产物保留；`MASTRAPI_GC_DAYS` 默认 30，0=关）；Supervisor L1 **内存预检**（宿主 free < floor(`MASTRAPI_MEM_FLOOR_MB`=2048) → BusyError 排队，语义同 slot 满，绝不 OOM 起 VM）。验收 `tools/gc-mem-test.mjs`。
 - **G CF 异步任务**：runner `POST /tasks?async=1` →202 `{id,status:running}`，执行续在 `ctx.waitUntil`（状态本持久于 D1）；cfworker 插件 `mode:"async"` 轮询 `GET /tasks/:id`（D1 串列映射回 output/logs；预算 `poll_timeout_s`∧`timeoutMs+30s`）。长任务不再吊 HTTP 连接。stub runner 双态进 ext-v2 验收。**未做**：R2→沙箱输入面（无消费者，继续挂账）。
+
+## 28. M8 主动性：Trigger 两级过滤 + Watchdog（2026-12-12 落地）
+
+DSH 语义的最后一块移植：**没人交代时它也在干活，且 ignore 一条不花大模型钱**。
+
+- **trigger_queue（Engine 域表）**：外部事件唯一入口。`api.trigger`（ext 原语，permission `trigger`，观察者型插件标准入口）/ `POST /v1/trigger` / CLI `mastrapi trigger`。key 去重两义：同 key 尚在 pending → 吞；`sameSince` 之后已处置 → 吞（=watchdog"同一进展点只报一次"）。瞬时失败 `next_ts` 退避回 pending，**事件不丢**。
+- **两级过滤（Triage，packages/router）**：规则层（source/kind 精确 + 文本正则，首条命中即裁）→ 廉价模型层（`filter_alias` 走自家网关，`purpose=filter` 入 ledger，max_tokens=6 YES/NO）→ Router 复核（session `triggers`）。**规则 ignore = 零模型调用**（测试硬断言 captured==0）。无 filter_alias 时退化为规则层+Router 复核，永远可用。配置 `<stateDir>/triage.json`（见 docs/triage.example.json），默认开。
+- **Watchdog**：同轮巡检 `stalledAssignments`——running 工单以 **session JSONL mtime 为进展证据**（agent 每轮写会话树，停更=可疑），阈值 `stall_minutes`（默认 20）。事件 kind=watchdog **免过滤直审**（卡死告警不允许被过滤器吞），Router 拿 task_status 判断诊断/等待/问人。
+- 面板新增 Trigger 事件流表：处置/判决者/省账统计（"ignore N 次零 Router token"），主动性第一次可见可审计。
+- **未做（明示）**：观察源插件（群聊监控、CI webhook→trigger 胶水）按需拼装；预算执法/per-user 凭证属 M9 不在本轮。验收 `tools/trigger-test.mjs`（7 场景，CI 常跑）。

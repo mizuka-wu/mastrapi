@@ -23,7 +23,7 @@ import type { Engine } from "@mastrapi/core";
  */
 
 /** v1 compat: undeclared entries keep the legacy trio; anything newer (exec…) must be declared. */
-const DEFAULT_PERMISSIONS = ["submit", "cron", "channel"];
+const DEFAULT_PERMISSIONS = ["submit", "cron", "channel", "trigger"];
 
 export interface ExecRunInput {
   code: string;
@@ -93,6 +93,12 @@ export class ExtHttpRegistry {
 export interface ExtApi {
   /** permission "submit" */
   submit(input: { text: string; user?: string; channel?: string; alias?: string }): { ticketId: string };
+  /**
+   * permission "trigger". 外部事件入过滤队列(规则→廉价模型→Router),不直接烧大模型:
+   * 观察者型插件(仓库变更/群聊监控/CI 回调)的标准入口。key 去重:同 key 在 pending
+   * 或(sameSince 之后已处置)直接吞掉——watchdog 式"同一进展点只报一次"。
+   */
+  trigger(input: { kind: string; text: string; source?: string; key?: string; sameSince?: string }): { triggerId: string; deduped: boolean };
   /**
    * permission "cron". Run `job` every `seconds`. Next-fire time persists in ext_cron,
    * so a daemon restart never double-fires within one period; overdue jobs run once at boot.
@@ -290,6 +296,16 @@ export class ExtensionHost {
           alias: input.alias,
         });
         return { ticketId: r.ticketId };
+      },
+      trigger(input) {
+        if (!granted.has("trigger")) deny("trigger");
+        return host.engine.addTrigger({
+          source: input.source ?? `plugin:${name}`,
+          kind: input.kind,
+          text: input.text,
+          key: input.key,
+          sameSince: input.sameSince,
+        });
       },
       every(seconds, job) {
         if (!granted.has("cron")) deny("cron");
