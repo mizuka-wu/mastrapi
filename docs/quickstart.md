@@ -17,6 +17,8 @@ node packages/cli/src/main.ts start          # 或 pnpm daemon
 
 状态文件都在 `.mastrapi/`（sqlite + 工单目录），`stop`/重启后自动恢复在飞工单（日志 `recovered N`）。
 
+> 要给别人访问（局域网/隧道）：启动前 `export MASTRAPI_TOKEN=<token>`——全部路由（含模型端点）立即要求 Bearer 或面板弹层输 token；MCP 侧同名 env 透传。不设=完全关闭。其他治理 env：`MASTRAPI_GC_DAYS`（终态会话回收，默认 30）、`MASTRAPI_SLOTS`（并发，默认 4）、`MASTRAPI_MEM_FLOOR_MB`（L1 内存底线，默认 2048）。
+
 ## 2. 接入方式（任选，可叠加）
 
 ### 面板（默认渠道，零配置）
