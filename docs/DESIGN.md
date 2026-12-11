@@ -498,5 +498,5 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ## 25. L1 常驻并发压测 + Router wiki 盘点注入（2026-12-11）
 
-- **L1 压测（本机实测）**：3 个 `--sandbox` 工单并发提交 → **14s 全部 ready**（峰值 `pgrep qemu`=3，收工归 0）;每 VM 均真 Alpine virt 内核(6.18.67 aarch64),`bench<N>.md` 经 9p 直落宿主工单目录,台账归属 `load@bench`——"按工单冷启动 VM"策略在 3 并发下无需 VM 池,内存峰值 ~3×1.5G。§18 的 VM 池退化判断成立。
+- **L1 压测（本机实测，两波）**：第一波 3 个 `--sandbox` 工单并发 → **14s 全部 ready**（峰值 `pgrep qemu`=3，收工归 0）；第二波 **4 并发打满 slot** → 单工单 open→ready **5.2s**（VM 并行冷启动互不拖慢），单工单 `in=6798 out=291 cache=5888 cost=0.001`——VM 复用让边际成本几乎只剩任务本体。每 VM 均真 Alpine virt 内核(6.18.67 aarch64),`bench<N>.md` 经 9p 直落宿主工单目录,台账归属 `load@bench`（usage 聚合行 `load×bench×worker×l×gateway` 正确）——"按工单冷启动 VM"策略在 slot 饱和下无需 VM 池,内存峰值 ~N×1.5G。§18 的 VM 池退化判断成立。
 - **Router wiki 盘点注入（待办"摘要注入"兑现）**：`wiki.tree()` 的目录盘点(仓库×页数)动态拼进 Router INSTRUCTIONS——"目前收录了哪些项目"这类问题**零 token 直答、零工具调用**(实测 toolCalls=[]),顺带砍掉盘点型 `wiki_search`。目录空则整行不注入,Router 语义不变。
