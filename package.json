@@ -18,6 +18,7 @@
     "@mastrapi/ext": "workspace:*",
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
+    "vitepress": "^1.6.4",
     "wrangler": "^4.172.1"
   }
 }
