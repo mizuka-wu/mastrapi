@@ -473,11 +473,11 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 - **API**:POST /tasks(同步执行返回全量)/GET /tasks/:id(含 artifacts 清单)/GET …/artifacts/:name/GET /health;Bearer 定长比较。CLI `mastrapi cf health|submit|status|get`。
 - **坑**:①模块只许导出 class/Handler 命名入口(导出 const 直接启动失败);②R2 `list()` 新 runtime 返回 `objects[].key`(旧 `keys[].name` 废);③wrangler dev 沙箱错误页是 HTML,客户端按 JSON 解析会怪——测试以 CLI 子命令断言。
 - **验收**:`tools/cf-runner-test.mjs`(wrangler dev + CLI 真进程,7 断言,CI 常跑;api.github.com/zen 实测可达)。
-- **未做**:异步队列(DO 排队)、R2→沙箱输入面、pi-in-VM(L1 重身)。M5 剩余=quicksand L1。
+- **未做**:异步队列(DO 排队,免费额度下同步够用,优先级最低)、R2→沙箱输入面、pi-in-VM(L1 重身,quicksand L1 已由 §18 独立落地)。消费面已按 §23 裁定插件化:`extensions/cfworker.ts`。
 
 ---
 
-## 21. ext v2：声明式拓展面 + worker 型算力（2026-12-10 落地）
+## 23. ext v2：声明式拓展面 + worker 型算力（2026-12-10 落地）
 
 - **裁定（用户）**：Cloudflare runner 不进内核路由层——它就是一种沙箱/算力能力，与 L1 平级，**降为 worker 型插件**。内核里 CF 专属代码清零（`mastrapi cf` 子命令保留为纯调试面，直连 runner URL，不经 daemon）；机器消费路径唯一：`extensions/cfworker.ts` 经 `api.exec` 注册 provider → Router `remote_exec` 工具。
 - **permissions（硬闸）**：entry 上 `permissions: [...]` 白名单；闸住 `submit/cron/channel/exec` 四个面，越权调用直接抛 `permission "x" not declared`（setup 期抛出=该插件装载失败）。**缺省=v1 三件套**（submit/cron/channel），存量 extensions.json 零改动可跑；`exec` 属新面必须显式声明。`log/stateDir/onStop/deps` 不闸。
@@ -488,10 +488,15 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ---
 
-## 22. webapp 默认渠道 + ext http 面（2026-12-11 落地）
+## 24. webapp 默认渠道 + ext http 面（2026-12-11 落地）
 
 - **裁定**：控制页自己就是第一个"默认渠道"，且必须走标准渠道面（api.channel + ChannelManager），不开私有后门——入站 `POST /v1/ext/webapp/inbound {session,text}` → `ingest`（归属 `webuser`×`web:<tab>`，工单渠道 `web:<tab>`）；出站对话回复与 `im_notify` 任务报告同走 `send()` → 该 session 的 SSE(`GET /v1/ext/webapp/events?session=`)。页面按 tab 生成 sessionStorage id，报告恰好一次语义与 IM 完全一致。
 - **api.http（v2 新面，权限 `http`）**：插件把 GET/POST 处理器挂到 `/v1/ext/<插件名>/<path>`——webhook 型渠道（Telegram callback、未来的第三方回推）都吃这一口；SSE 处理器写完头即返回 true，长连接归插件自己管（keepalive + req close 清理 + onStop 收尾）。
 - **面板降级路径**：EventSource hello 未到/inbound 非 202 → 自动回落 `/v1/chat` 直连（example 注册表全禁用时面板对话仍可用，CI smoke 形态即如此）。
 - **上游坑（已修+固化）**：admin 路由链 `panelRouter || extHttp.handle || adminRouter`——链中混入 async 段后裸 `||` 会拿 Promise 恒真短路掉后段（实测 `/v1/chat`、`/v1/wiki/*` 全变 404，页面回显 `[object Object]`）；必须逐段 await。CI smoke 的 `POST /v1/chat {} → 400` 探针即该回归的哨兵。ChannelManager 的 error 回显同时加固（对象错误 stringify，不再回显 `[object Object]`）。
 - **验收**（`tools/webapp-channel-test.mjs`，CI 常跑）：真插件×真 ChannelManager×真 HTTP——SSE hello/inbound→回复帧归属断言、notify 报告帧+恰好一次、入站三类 400、未声明 http 权限装载失败路由不存在；浏览器实测面板 `web> 喵喵` 字符串帧。
+
+## 25. L1 常驻并发压测 + Router wiki 盘点注入（2026-12-11）
+
+- **L1 压测（本机实测）**：3 个 `--sandbox` 工单并发提交 → **14s 全部 ready**（峰值 `pgrep qemu`=3，收工归 0）;每 VM 均真 Alpine virt 内核(6.18.67 aarch64),`bench<N>.md` 经 9p 直落宿主工单目录,台账归属 `load@bench`——"按工单冷启动 VM"策略在 3 并发下无需 VM 池,内存峰值 ~3×1.5G。§18 的 VM 池退化判断成立。
+- **Router wiki 盘点注入（待办"摘要注入"兑现）**：`wiki.tree()` 的目录盘点(仓库×页数)动态拼进 Router INSTRUCTIONS——"目前收录了哪些项目"这类问题**零 token 直答、零工具调用**(实测 toolCalls=[]),顺带砍掉盘点型 `wiki_search`。目录空则整行不注入,Router 语义不变。

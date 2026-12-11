@@ -16,7 +16,7 @@ import type { Engine } from "@mastrapi/core";
  * - `exec`: worker-type capability slot. A plugin registers a remote-compute provider
  *   (e.g. the Cloudflare Code Mode runner) and the kernel exposes it to the Router as
  *   the remote_exec tool. The kernel keeps a registry and nothing else — the capability
- *   itself is pure plugin code (DESIGN §21 ruling: CF is a plugin, not a kernel tier).
+ *   itself is pure plugin code (DESIGN §23 ruling: CF is a plugin, not a kernel tier).
  * - `http`: webhook-style surface. A plugin mounts GET/POST handlers under
  *   `/v1/ext/<plugin>/<path>` on the daemon port — the inbound lane HTTP-callback
  *   channels need (webapp control page, Telegram webhook, …).

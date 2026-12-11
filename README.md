@@ -75,9 +75,10 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **MCP 门面**：`node packages/mcp/src/main.ts` 即 stdio MCP 服务器（magpie/任何 MCP 客户端 command 直配）；瘦面三工具 submit_task/task_status/wiki_search，归属默认 `mcp@mcp` 可覆盖，`sandbox:true`→L1；`tools/mcp-smoke-test.mjs` 回环验收进 CI
 - [x] **R9 GitButler 集成面**：`mastrapi repo add <name> <url>` 注册托管仓库 → `submit --repo` 的工单直接在 `mastrapi/<ticket>` worktree 里干活（成功自动收口提交，session/.agentdir 永不入库），多工单物理并发；落地两条路：`integrate <repo> <tkt…> [--push]`（git-only stack，冲突停在最后成功点）或 `--but`（GitButler `but merge` 逐条 land 主干推 origin，实测双工单落 `origin/main`）
 - [x] **R5 CF runner(选配)**:`cf/runner` 部署到 Workers(免费额度可跑)--Code Mode 官方形态(Dynamic Workers + capability RPC,无 eval),D1 状态 + R2 制品回传,`mastrapi cf health|submit|status|get` 直连;`tools/cf-runner-test.mjs` 全链验收进 CI
-- [x] **ext v2 拓展面**：`permissions` 权限声明（硬闸拒绝）+ `requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）+ `api.exec` worker 型算力槽——Cloudflare runner 由 `extensions/cfworker.ts` 挂成远程算力插件（CF 降为插件而非内核路由层，DESIGN §21），Router 经 `remote_exec` 工具直接消费（便宜计算不派 worker）；验收 `tools/ext-v2-test.mjs`（拓扑/注入/越权拒绝/失败子树/remote_exec 全链/cfworker×stub-runner 协议，CI 常跑）
+- [x] **ext v2 拓展面**：`permissions` 权限声明（硬闸拒绝）+ `requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）+ `api.exec` worker 型算力槽——Cloudflare runner 由 `extensions/cfworker.ts` 挂成远程算力插件（CF 降为插件而非内核路由层，DESIGN §23），Router 经 `remote_exec` 工具直接消费（便宜计算不派 worker）；验收 `tools/ext-v2-test.mjs`（拓扑/注入/越权拒绝/失败子树/remote_exec 全链/cfworker×stub-runner 协议，CI 常跑）
 - [x] **webapp 默认渠道（面板即渠道）**：控制页走与 QQ/飞书完全相同的标准渠道面——入站 `POST /v1/ext/webapp/inbound`（归属 `webuser`×`web:<tab>`），Router 回复与任务报告(`im_notify` 恰好一次)同经 `send()` 落回该 tab 的 SSE(`GET /v1/ext/webapp/events`)；插件禁用时页面自动回退 `/v1/chat` 直连；配套新增 ext `http` 能力面（插件自有路由，webhook 型渠道通用）；验收 `tools/webapp-channel-test.mjs`（SSE 全链/恰好一次/入站校验/权限闸，CI 常跑）
-- [ ] **M3c+** Telegram 等更多渠道、quicksand L1 常驻跑批压测
+- [x] **L1 压测 + Router wiki 盘点注入**：3 个 `--sandbox` 工单并发 **14s 全 ready**（3 VM 峰值并发、收工 qemu 归零、guest 真 Alpine 内核、产物 9p 落宿主、归属台账准确）——按工单冷启动够用，无需 VM 池；Router INSTRUCTIONS 注入 wiki 目录盘点，"有哪些托管项目"零 token 零工具直答（DESIGN §25）
+- [ ] **M3c+** 更多渠道（Telegram 已按裁定暂缓）、CF 异步队列/DO（免费额度下最低优先）、pi-in-VM（选配）
 
 ## License
 

@@ -68,10 +68,13 @@ export class Router {
       },
     });
     const audit: ToolAuditEntry[] = [];
+    // wiki 目录盘点直接进 instructions:"有哪些托管项目"零 token 直答,也省掉盘点型 wiki_search
+    const inv = this.opts.engine.wiki.tree();
+    const inventory = inv.length > 0 ? `\nHosted project wikis already generated (answer directly from this list, no search needed for the mere count/roster): ${inv.map((r) => `${r.repo} (${r.pages.length} pages)`).join(", ")}.` : "";
     const agent = new Agent({
       id: "mastrapi-router",
       name: "mastrapi-router",
-      instructions: this.opts.execs && this.opts.execs.list().length > 0 ? INSTRUCTIONS + EXEC_RULES : INSTRUCTIONS,
+      instructions: (this.opts.execs && this.opts.execs.list().length > 0 ? INSTRUCTIONS + EXEC_RULES : INSTRUCTIONS) + inventory,
       model: provider(alias),
       tools: createRouterTools(this.opts.engine, ctx.user, ctx.channel, audit, this.opts.execs),
     });

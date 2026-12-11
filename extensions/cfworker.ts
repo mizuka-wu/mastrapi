@@ -9,7 +9,7 @@ interface CfWorkerConfig {
 
 /**
  * worker 型算力插件:把 Cloudflare runner(Code Mode)挂成远程算力。
- * CF 不是内核路由层——它就是 extension 协议 `exec` 面的一个提供者(DESIGN §21):
+ * CF 不是内核路由层——它就是 extension 协议 `exec` 面的一个提供者(DESIGN §23):
  * 唯一消费方是 Router 的 remote_exec 工具(便宜计算不派 worker),工单不落这里。
  * 服务端契约见 cf/runner/src/worker.ts:GET /health、POST /tasks {code,args}
  * → {id,status:"done"|"failed",logs,stored,result|error,duration_ms}。
