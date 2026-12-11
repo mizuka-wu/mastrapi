@@ -23,8 +23,47 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     const isPanel = path === "/panel" || path === "/panel/" || path === "/panel/index.html";
     const isState = path === "/panel/state";
     const isEvents = path === "/panel/events";
-    if (!isPanel && !isState && !isEvents) return false;
+    const isAudit = path === "/panel/audit";
+    if (!isPanel && !isState && !isEvents && !isAudit) return false;
     if (req.method !== "GET" && req.method !== "HEAD") return false;
+
+    if (isAudit) {
+      // M10 审计包导出:一票全记录(原始行)。json=整包存档;jsonl=一行一记录流式喂 grep/jq
+      const ticket = url.searchParams.get("ticket");
+      if (!ticket) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "ticket=<id> required" }));
+        return true;
+      }
+      const b = engine.auditBundle(ticket);
+      if (!b.ticket) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: `no such ticket: ${ticket}` }));
+        return true;
+      }
+      if (url.searchParams.get("format") === "jsonl") {
+        const lines = [JSON.stringify({ kind: "export", exported_ts: b.exported_ts, ticket_id: ticket })];
+        lines.push(JSON.stringify({ kind: "ticket", ...b.ticket }));
+        for (const a of b.assignments) lines.push(JSON.stringify({ kind: "assignment", ...a }));
+        for (const t of b.timeline) lines.push(JSON.stringify({ kind: "stage", ...t }));
+        for (const l of b.ledger) lines.push(JSON.stringify({ kind: "ledger", ...l }));
+        for (const e of b.events) lines.push(JSON.stringify({ kind: "event", ...e }));
+        res.writeHead(200, {
+          "content-type": "application/x-ndjson; charset=utf-8",
+          "content-disposition": `attachment; filename="audit-${ticket}.jsonl"`,
+          "cache-control": "no-store",
+        });
+        res.end(req.method === "HEAD" ? undefined : lines.join("\n") + "\n");
+        return true;
+      }
+      res.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "content-disposition": `attachment; filename="audit-${ticket}.json"`,
+        "cache-control": "no-store",
+      });
+      res.end(req.method === "HEAD" ? undefined : JSON.stringify(b, null, 2));
+      return true;
+    }
 
     if (path === "/panel/state") {
       const ticket = url.searchParams.get("ticket") ?? undefined;
@@ -58,4 +97,4 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
 }
 
 export type { EventRow, RawEventRow } from "./events.ts";
-export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow, TriggerView, BudgetRow } from "./state.ts";
+export type { PanelState, PanelStats, TicketView, TicketDetail, UsageGroup, StageDurationRow, TriggerView, BudgetRow, BudgetTrendRow } from "./state.ts";

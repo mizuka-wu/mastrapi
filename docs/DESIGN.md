@@ -534,3 +534,14 @@ DSH 语义的最后一块移植：**没人交代时它也在干活，且 ignore 
 - **soft 预算（报警）**：ledger 是全部模型成本唯一收口,挂账后查软线;`budget.soft` 域事件**每人每天恰一条**（domain_events 自身即去重状态,零新表）,面板水位同步。
 - **面板**：预算水位条（红=越 hard、黄=越 soft、绿=安全,soft 刻度线内嵌）。
 - **未做（明示）**：跨进程持久 soft 状态重启后当日可重发一条（可接受）;ModelQueue 优先级/抢占（交互优先于后台）仍是挂账;票的生成/吊销 CLI 助手未做（直接编辑文件）。验收 `tools/quota-test.mjs`（5 组,CI 常跑）。
+
+## 30. M10 面板二期：审计导出 + 阶段瀑布 + 成本趋势（2026-12-12 落地）
+
+审计需求的最原始形态就是"一票拿得走、看得懂、可复核"。
+
+- **auditBundle（core）**：一票全记录=票行+派遣+stage_history+该票全部 ledger+域事件（subject 收口：`ticket:<id>`∪其全部 `assignment:<id>`∪来源 `trigger:<id>`——无关事件按构造不混入，不是过滤掉的）。
+- **导出面 `/panel/audit?ticket=&format=json|jsonl`**：json=整包存档（pretty, attachment 下载名）;jsonl=一行一记录（export 头+ticket/assignment/stage/ledger/event 五类 kind）喂 grep/jq。GET-only、panel rank（与面板可见面对齐：能看到面板=能导该票）。
+- **阶段瀑布**：票详情 stage_history 相邻 ts 差=阶段驻留，横条按 max 归一;阶段着色 working 绿/failed 红/终态蓝。
+- **成本趋势**：ledger 按 user×本地日 GROUP BY（7 日窗，与水位同一日界语义），面板格图底色深浅=当日占比。
+- **验收 `tools/audit-test.mjs`**（CI）：bundle 收口（含"budget.soft 不混入"负向）、trend 窗口右界、400/404 面、jsonl 种类齐、state 带 trend+detail。
+- **未做（明示）**：跨票批量导出（zip）、archive 的 acl（03 号设计单泄漏面覆盖）、audit 包的签名/防篡改（本地信任域内不需要）。

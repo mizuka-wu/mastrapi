@@ -444,4 +444,40 @@ export class Engine {
     }
     return out;
   }
+
+  /** Per-user daily cost trend since an ISO instant (budget history chart). */
+  budgetTrend(sinceIso: string): { user: string; day: string; cost: number; calls: number }[] {
+    return typedAll<{ user: string; day: string; cost: number; calls: number }>(
+      this.db.prepare(`SELECT COALESCE(user,'(none)') AS user, substr(ts,1,10) AS day,
+        COALESCE(SUM(cost),0) AS cost, COUNT(*) AS calls
+        FROM usage_ledger WHERE ts >= ? GROUP BY 1,2 ORDER BY day, cost DESC`),
+      sinceIso);
+  }
+
+  /**
+   * M10 审计包:一票的全记录原始行(票/派遣/时间线/账/域事件),可整体导出 JSON。
+   * 事件按 subject 收口:ticket:<id>、其全部 assignment、来源 trigger。
+   */
+  auditBundle(ticketId: string): {
+    exported_ts: string;
+    ticket: TicketRow | undefined;
+    assignments: AssignmentRow[];
+    timeline: { stage: Stage; ts: string; note: string | null }[];
+    ledger: Record<string, unknown>[];
+    events: { ts: string; type: string; subject: string; data: string | null }[];
+  } {
+    const ticket = this.getTicket(ticketId);
+    const assignments = typedAll<AssignmentRow>(
+      this.db.prepare("SELECT * FROM assignment WHERE ticket_id=? ORDER BY created_ts"), ticketId);
+    const timeline = typedAll<{ stage: Stage; ts: string; note: string | null }>(
+      this.db.prepare("SELECT stage,ts,note FROM stage_history WHERE ticket_id=? ORDER BY ts,id"), ticketId);
+    const ledger = typedAll<Record<string, unknown>>(
+      this.db.prepare("SELECT * FROM usage_ledger WHERE ticket=? ORDER BY id"), ticketId);
+    const subjects = [`ticket:${ticketId}`, ...assignments.map((a) => `assignment:${a.id}`)];
+    if (ticket?.origin_trigger) subjects.push(`trigger:${ticket.origin_trigger}`);
+    const events = typedAll<{ ts: string; type: string; subject: string; data: string | null }>(
+      this.db.prepare(`SELECT ts,type,subject,data FROM domain_events WHERE subject IN (${subjects.map(() => "?").join(",")}) ORDER BY id`),
+      ...subjects);
+    return { exported_ts: now(), ticket, assignments, timeline, ledger, events };
+  }
 }

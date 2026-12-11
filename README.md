@@ -84,6 +84,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **CF 异步任务**：runner `?async=1`（waitUntil 续跑，D1 持久状态）+ cfworker `mode:"async"` 轮询——长任务不吊 HTTP 连接；stub 双态进 ext-v2 验收
 - [x] **M8 主动性（DSH 最后拼图）**：`trigger_queue` + 两级过滤（规则零成本 ignore → 廉价模型 YES/NO → Router 复核）+ Watchdog（session mtime 进展证据，停顿免过滤直审，同进展点去重）；`api.trigger`/`POST /v1/trigger`/CLI 三面入队，面板可见省账统计；验收 `tools/trigger-test.mjs`
 - [x] **M9 自控（多人前提）**：`principals.json` 具名票（token→已验证 user + scope panel/chat/admin + 日预算）；归因以票面为准（自报作废）；hard 预算网关预检 429、soft 越线每日一条域事件；面板预算水位。`MASTRAPI_TOKEN` 共享票=legacy 零变化；验收 `tools/quota-test.mjs`
+- [x] **M10 面板二期**：审计包导出 `/panel/audit?ticket=`（JSON 整包 / JSONL 一行一记录：票+派遣+阶段时间线+账+域事件全记录）；票详情阶段耗时瀑布条；近 7 日 user×日 成本趋势格；验收 `tools/audit-test.mjs`
 - [ ] **M3c+** 更多渠道（Telegram 按裁定暂缓）、R2→沙箱输入面（暂无消费者）、面板端小模型（选配）、观察源插件按需拼装（群聊监控/CI 回调→trigger）、ModelQueue 优先级（交互抢占后台）——pi-in-VM 已随 L1 实现（VM 内即完整 pi agent）
 
 ## License

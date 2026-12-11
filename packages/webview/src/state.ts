@@ -82,6 +82,7 @@ export interface PanelState {
   recentEvents: EventRow[];
   triggers: TriggerView[];
   budgets: BudgetRow[];
+  budgetTrend: BudgetTrendRow[];
   detail?: TicketDetail;
 }
 
@@ -91,6 +92,14 @@ export interface BudgetRow {
   used: number;
   hard: number | null;
   soft: number | null;
+}
+
+/** M10: one cell of the 7-day per-user cost trend. */
+export interface BudgetTrendRow {
+  user: string;
+  day: string;
+  cost: number;
+  calls: number;
 }
 
 /** One row of the M8 trigger queue (event → two-stage filter → Router). */
@@ -197,6 +206,9 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
     detail = { ...show, ticket: show.ticket ?? null };
   }
 
+  // 近 7 日(含今日)逐日成本;本地日界,与水位同一时间语义
+  const trend = engine.budgetTrend(new Date(today - 6 * 86_400_000).toISOString());
+
   return {
     generated_ts: new Date().toISOString(),
     stats: {
@@ -217,6 +229,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
       .listTriggers(20)
       .map(({ id, ts, source, kind, status, verdict_by, verdict, ticket_id }) => ({ id, ts, source, kind, status, verdict_by, verdict, ticket_id })),
     budgets,
+    budgetTrend: trend,
     ...(detail ? { detail } : {}),
   };
 }

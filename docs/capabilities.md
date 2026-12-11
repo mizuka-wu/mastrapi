@@ -42,6 +42,7 @@
 | 鉴权面 | `MASTRAPI_TOKEN` 一闸全路由（模型端点同闸防白嫖）；Bearer + httpOnly cookie + 面板弹层 | `auth-test.mjs` + 活体浏览器 |
 | 具名凭证（M9） | `principals.json`：token→已验证 user；scope 三级（panel/chat/admin）卡访问面；归因以票面为准、自报 header 作废；legacy 共享票存量零变化 | `quota-test.mjs` |
 | 预算执法（M9） | hard：网关转发前预检，达顶拒下一笔 429（零模型流量）；soft：ledger 收口处每日一条 `budget.soft` 域事件；面板水位条 | `quota-test.mjs` |
+| 审计导出（M10） | `/panel/audit?ticket=`：一票全记录（票/派遣/时间线/账/域事件）JSON 整包或 JSONL 流；无关主体事件不混入由查询收口保证 | `audit-test.mjs` |
 | MCP 门面 | magpie 等 MCP 客户端反向接入，Bearer 透传 | `mcp-smoke-test.mjs` |
 | 治理 | 终态会话 GC（默认 30 天，留产物）、L1 内存底线预检排队 | `gc-mem-test.mjs` |
 
@@ -53,11 +54,11 @@
 | deepwiki 链 | cron 拉托管仓库 → sha 门（无新 commit 不重生成）→ FTS 三元组检索 → Router 盘点直答 | `deepwiki-gate-test.mjs` |
 | agent-git 会话归档 | 会话树增量导出 git commit 归档仓 | 装载面 + 活体 |
 | repofs 虚拟分支 | GitButler 同构 headless 集成面 | `repofs-test.mjs` |
-| 面板 | 任务流转/用量汇总/wiki 检索/SSE 实时事件/token 弹层 | 浏览器实测 |
+| 面板 | 任务流转/用量汇总/wiki 检索/SSE 实时事件/token 弹层/预算水位/成本趋势/阶段瀑布/审计包导出 | 浏览器实测 |
 
 ## B. 距离"数字员工"的真实差距
 
-> 结论先行（2026-12-12 二次更新）：**三大身份级差距全部合拢（M8 主动性、M9 预算执法、M9 具名凭证）**。"数字员工"的机制面已齐；剩余是深化与运营：面板二期、常驻运维、端点调度、渠道与观察源拼装。
+> 结论先行（2026-12-12 三次更新）：**三大身份级差距合拢（M8/M9）+ 面板二期落地（M10 审计导出/瀑布/趋势）**。机制面已齐；方向转入设计单 8 张（GitHub issues，label `design`）——执行体接入、身份权限、场景链（排障 P0）。
 
 ### 高优先（数字员工身份级）
 
@@ -90,5 +91,6 @@
 
 1. ~~M8 主动性~~ ✅ **已完成**：trigger_queue + 两级过滤 + watchdog。
 2. ~~M9 自控~~ ✅ **已完成**：principals.json 具名票（已验证归因+scope）+ hard/soft 预算执法。
-3. **M10 面板二期**：Execution 瀑布 + Audit 导出 + 预算历史曲线（数据都在 ledger/domain_events，纯前端工作量）。
+3. ~~M10 面板二期~~ ✅ **已完成 2026-12-12**：阶段瀑布 + 审计包导出（JSON/JSONL）+ 近 7 日成本趋势（`audit-test.mjs` CI）。
 4. 之后按使用反馈穿插：ModelQueue 优先级、观察源插件（群聊监控/CI→trigger）、launchd 常驻、端点调度 fallback、渠道补测、GitButler 实战。
+5. **设计单 8 张已开 GitHub issues（label `design`）**：01 总纲（骨架宪法/能力矩阵/不可自改清单/测试五分层）、02 执行体接入（统一工具面/租约/两本账）、03 身份与权限（OAuth2/身份表/检索期隔离/泄漏面）、04 外部对接（magpie 分发/issue 双向同步/对账）、05 数据源场景链、06 排障回路（P0 首发场景）、07 开发助手（破坏性四档）、08 自我进化（重放验证/回滚）。每张附「维护者状态对照」标注与现物差距。

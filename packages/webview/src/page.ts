@@ -42,7 +42,11 @@ aside h2, section h2 { font-size: 13px; color: #8ab4ff; margin: 0 0 8px; font-we
 #events div { padding: 2px 0; border-bottom: 1px solid #161c22; word-break: break-all; }
 #events .t { color: #4f5b6a; }
 #events .k { color: #8ab4ff; }
-#detail { margin-top: 12px; white-space: pre-wrap; background: #151b24; border: 1px solid #232b36; border-radius: 6px; padding: 10px; font-size: 12px; display: none; }
+#detail { margin-top: 12px; white-space: normal; background: #151b24; border: 1px solid #232b36; border-radius: 6px; padding: 10px; font-size: 12px; display: none; }
+#detail .wf { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+#detail .wf .bar { height: 10px; border-radius: 3px; min-width: 2px; }
+#detail pre { white-space: pre-wrap; margin: 8px 0 0; background: #10151c; border: 1px solid #1c232d; border-radius: 6px; padding: 8px; }
+#trend td { font-size: 12px; }
 #wform { display: flex; gap: 6px; }
 #wform input { flex: 1; min-width: 0; background: #151b24; border: 1px solid #232b36; color: #d7dee8; border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 12px; }
 #wform button { background: #16222f; color: #8ab4ff; border: 1px solid #24466b; border-radius: 6px; padding: 6px 10px; font: inherit; font-size: 12px; cursor: pointer; }
@@ -74,6 +78,8 @@ a { color: #8ab4ff; }
     <table id="budgets"><thead><tr>
       <th>user</th><th>今日已用</th><th>水位</th><th>软线</th><th>硬顶</th>
     </tr></thead><tbody></tbody></table>
+    <h2 style="margin-top:18px">近 7 日成本趋势 <span class="dim">(ledger 按 user×本地日 · 格底色深浅=当日成本)</span></h2>
+    <table id="trend"><thead><tr id="trendhead"></tr></thead><tbody></tbody></table>
     <h2 style="margin-top:18px">Trigger 事件流 <span class="dim">(主动事件 · 规则/模型两级过滤 · watchdog 巡检)</span></h2>
     <div id="tstats" class="dim"></div>
     <table id="triggers"><thead><tr>
@@ -183,28 +189,61 @@ function pushEvent(ev) {
   while (box.childElementCount > 300) box.removeChild(box.firstElementChild);
   box.scrollTop = box.scrollHeight;
 }
+function fmtMs(ms) {
+  if (ms === null) return "";
+  if (ms < 1000) return ms + "ms";
+  if (ms < 60000) return (ms / 1000).toFixed(1) + "s";
+  return Math.floor(ms / 60000) + "m" + Math.round((ms % 60000) / 1000) + "s";
+}
 function showDetail(id) {
   fetch("/panel/state?ticket=" + encodeURIComponent(id))
     .then(function (r) { return r.json(); })
     .then(function (s) {
       var d = s.detail;
       if (!d || !d.ticket) { return; }
-      var lines = [];
-      lines.push("ticket   " + d.ticket.id + "  [" + d.ticket.stage + "]");
-      lines.push("brief    " + d.ticket.brief);
-      (d.timeline || []).forEach(function (x) {
-        lines.push("  " + (x.ts || "").slice(11, 23) + "  " + x.stage + (x.note ? "  (" + x.note + ")" : ""));
+      var h = "<div><b>" + esc(d.ticket.id) + "</b> [" + esc(d.ticket.stage) + "] · " +
+        esc(d.ticket.user) + "@" + esc(d.ticket.channel) + " · " + esc(d.ticket.model_alias) + "/" + esc(d.ticket.env_tier) + "</div>" +
+        '<div class="dim">' + esc(d.ticket.brief) + "</div>";
+      // 阶段瀑布:stage_history 相邻 ts 差 = 上一阶段驻留时长
+      var tl = d.timeline || [];
+      var prev = null;
+      var maxms = 1;
+      var spans = [];
+      tl.forEach(function (x) {
+        var t = Date.parse(x.ts);
+        var ms = prev === null ? null : t - prev;
+        prev = t;
+        if (ms !== null && ms > maxms) { maxms = ms; }
+        spans.push({ x: x, ms: ms });
       });
+      h += '<div style="margin-top:8px">';
+      spans.forEach(function (o) {
+        var col = o.x.stage === "working" ? "#3fb950"
+          : o.x.stage === "failed" ? "#e5534b"
+          : o.x.stage === "ready" || o.x.stage === "ended" ? "#8ab4ff" : "#4f5b6a";
+        var w = o.ms === null ? 0 : Math.max(2, Math.round((o.ms / maxms) * 260));
+        h += '<div class="wf"><span class="dim" style="width:110px">' + esc((o.x.ts || "").slice(11, 23)) + "</span>" +
+          '<div class="bar" style="background:' + col + ";width:" + w + 'px"></div>' +
+          "<span>" + esc(o.x.stage) + (o.ms !== null ? " " + fmtMs(o.ms) : "") +
+          (o.x.note ? ' <span class="dim">(' + esc(o.x.note) + ")</span>" : "") + "</span></div>";
+      });
+      h += "</div>";
       (d.assignments || []).forEach(function (a) {
-        lines.push("assign   " + a.id + "  " + a.status + "  in=" + a.tokens_in + " out=" + a.tokens_out + (a.error ? "  err=" + a.error : ""));
+        h += "<div>assign <b>" + esc(a.id) + "</b> " + esc(a.status) + "  in=" + a.tokens_in + " out=" + a.tokens_out +
+          (a.error ? ' <span style="color:#e5534b">err=' + esc(a.error) + "</span>" : "") + "</div>";
       });
       if (d.usage) {
-        lines.push("ledger   calls=" + d.usage.calls + " in=" + d.usage.tokens_in + " out=" + d.usage.tokens_out + " cache=" + d.usage.cache_read);
+        h += "<div>ledger calls=" + d.usage.calls + " in=" + d.usage.tokens_in + " out=" + d.usage.tokens_out +
+          " cache=" + d.usage.cache_read + ' <span class="dim">cost=¥' + (d.usage.cost || 0).toFixed(4) + "</span></div>";
       }
-      if (d.ticket.report) { lines.push("--- report ---"); lines.push(d.ticket.report); }
+      var q = encodeURIComponent(id);
+      h += '<div style="margin-top:8px">审计包:<a href="/panel/audit?ticket=' + q + '&format=json">JSON 整包</a> · ' +
+        '<a href="/panel/audit?ticket=' + q + '&format=jsonl">JSONL</a>' +
+        ' <span class="dim">(票/派遣/时间线/账/域事件全记录原始行)</span></div>';
+      if (d.ticket.report) { h += "<pre>" + esc(d.ticket.report) + "</pre>"; }
       var el = $("detail");
       el.style.display = "block";
-      el.textContent = lines.join("\\n");
+      el.innerHTML = h;
     });
 }
 function renderTriggers(rows) {
@@ -248,6 +287,54 @@ function renderBudgets(rows) {
     tb.appendChild(tr);
   });
 }
+function renderTrend(rows) {
+  var tb = $("trend").querySelector("tbody");
+  tb.innerHTML = "";
+  var days = [];
+  var users = {};
+  var max = 0;
+  (rows || []).forEach(function (r) {
+    if (days.indexOf(r.day) < 0) { days.push(r.day); }
+    var u = users[r.user] || (users[r.user] = {});
+    u[r.day] = (u[r.day] || 0) + r.cost;
+    if (u[r.day] > max) { max = u[r.day]; }
+  });
+  days.sort();
+  var head = $("trendhead");
+  head.innerHTML = "";
+  function th(txt, cls) {
+    var t = document.createElement("th");
+    t.textContent = txt;
+    if (cls) { t.className = cls; }
+    head.appendChild(t);
+  }
+  th("user");
+  days.forEach(function (d) { th(d.slice(5)); });
+  th("7 日计", "num");
+  Object.keys(users).sort().forEach(function (u) {
+    var tr = document.createElement("tr");
+    var td0 = document.createElement("td");
+    td0.textContent = u;
+    tr.appendChild(td0);
+    var tot = 0;
+    days.forEach(function (d) {
+      var c = users[u][d] || 0;
+      tot += c;
+      var td = document.createElement("td");
+      td.title = u + " " + d + ": ¥" + c.toFixed(4);
+      td.innerHTML = c > 0
+        ? '<div style="background:rgba(63,185,80,' + (0.15 + 0.75 * (max ? c / max : 0)).toFixed(2) + ');border-radius:3px;height:14px;min-width:6px"></div>'
+        : '<span class="dim">·</span>';
+      tr.appendChild(td);
+    });
+    var tn = document.createElement("td");
+    tn.className = "num";
+    tn.textContent = "¥" + tot.toFixed(4);
+    tr.appendChild(tn);
+    tb.appendChild(tr);
+  });
+  if (!days.length) { tb.innerHTML = '<tr><td class="dim">窗口内无模型调用</td></tr>'; }
+}
 function refresh() {
   fetch("/panel/state")
     .then(function (r) { return r.json(); })
@@ -257,6 +344,7 @@ function refresh() {
       renderUsage(s.usageSummary);
       renderTriggers(s.triggers);
       renderBudgets(s.budgets);
+      renderTrend(s.budgetTrend);
     })
     .catch(function () {});
 }
