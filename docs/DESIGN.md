@@ -713,3 +713,64 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 防回声三层：① 入队 origin 标记——webhook 处理时若 `sender == 本系统 bot 账号` 直接 ignore（计 trigger ignore 数）；② origin 字段落 `trigger_events.origin='mirror:<source>:<msg_id>'` + **24h 去重窗**（trigger_queue key=`mirror:<repo>#<number>`，同 key 窗内不重复派生）；③ 回写统一带 bot 签名。
 
 冲突优先级（固定表）：内部 `working/waiting_*` > 外部改状态（外部改记 `mirror.conflict` 事件，人裁）；内部 `ready/failed` 时外部 reopen → 重开新票不复活旧票；字段类（标题/标签）外部恒赢（本系统只读镜像）。同事项双来源（人+mirror）：**不归并 ticket**，票间 `link` 关联——执行单元唯一性优先于视图美观。回写失败重试**复用 Effects**：dedup key=`mirror:<repo>#<number>:<field>:<value_hash>`，天然幂等不重复生效。
+
+## 35. 场景链一：数据源（设计单 05，2026-12-12）
+
+- **接入路径硬规则**：有现成 MCP server 的源一律 mastrapi 作 MCP client 接入；无可用 server 才写 adapter（进 extensions）。索引与执行解耦：adapter 只产页，不碰检索。
+- **索引策略**：`wiki_pages` 加 `source` 列（与 §33.5 `acl` 同批迁移），外部源落同一 FTS 索引——`wiki/` 目录即接口口径不变。元数据+摘要进索引，正文按需经源 MCP 拉。**摘要由廉价模型生成，purpose=`index.summary`**（基础设施账，不计入发起人个人水位，单独列示）。
+- **统一工具面**：`knowledge_search(query, source?)`（现 `wiki_search` 平滑改名，结果带 `source`+`acl` 标注）。融合排序=源内 bm25 → **RRF 倒数排名融合**跨源，防单源刷屏（每源 cap 5）。
+- **ACL 映射表**：飞书可见范围（dept/user id 列表）→ acl person ids（identity 表翻译）；Notion 分享页 → `public` 或 space 成员列表；日志/DB 源 → acl=模板属主组（见下窄接口）。未映射到的主体一律不可见（fail-closed）。
+- **增量同步**：`sync_cursors(source, cursor, last_run)`；新增/修改按 `updated_at` 游标 upsert；**删除与权限收回靠周期全量 id 集对账**（拉 id 列表便宜，diff 后删索引行），权限变更在摘要刷新时重验。摘要成本异常（单源日耗超阈）出 `index.cost_alert` 事件停同步。
+- **日志与数据库窄接口**：`query_templates.json`（宿主侧文件，模型不可见其外）：`{id, params(枚举约束), max_rows(硬顶 200), mask_rules(字段级脱敏)}`；**脱敏在宿主执行层实施（查询后、进模型前）**，模型永远拿不到未脱敏行；不给自由 SQL。
+- **新增一个源操作清单**：① 定 MCP server/adapter → ② 配 source+ACL 映射 → ③ 摘要模型与 purpose 预算 → ④ 游标与对账周期 → ⑤ 负向用例（B 查不到 A 私有页）→ ⑥ L4 人验检索质量。
+
+## 36. 场景链二：排障回路（设计单 06，P0）
+
+**workflow 不是三工具串联**；`analyze_logs/search_code/query_db` 只是证据来源。
+
+- **状态机**：`intake → hypothesize → gather → assess → (gather | conclude | escalate)`，跑在 ticket.working 内的 workflow steps；反问挂 `waiting_human`（§32.5），人侧「要不要继续」由 Router 在回执处决定；事后「方法对不对」归 08 复盘（输入=本报告对象+auditBundle）。
+- **证据链 schema**（report_json，结构化非文字）：
+
+```json
+{ "symptoms": [{"text": "...", "evidence": ["log:app.log:1204-1207"]}],
+  "findings": [{"claim": "...", "status": "confirmed",
+                "evidence": [{"type":"log|code|query","ref":"file:line|tpl:<id>","quote":"..."}]}],
+  "pending_hypotheses": [{"claim":"...", "missing":"需要 X 证据"}],
+  "excluded": 3, "retained": 1, "assumed": false }
+```
+
+无证据的 claim 只能进 `pending_hypotheses`（L2 用例锁死：进 findings 必须 evidence 非空且 ref 可解析）。
+- **四条停止条件**：判定者是**宿主纯函数** `decide_next(state, budget)`，模型只供候选与证据。① `symptoms.every(s => s.evidence.length)`；② `retained==1 && excluded 均挂证据`；③ `calls > max_calls || tokens > max_tokens`（硬执法，票级上限——M9 只有 user×日，本单加 ticket 级）→ 强制 conclude；④ `confidence = 加权(covered症状, 排他完成度) < 0.6` → escalate（转 waiting_human，附现有 best）。
+- **反问机制**：≤2 次；必须给 2–4 个候选选项+标注默认假设；超限基于默认假设继续并 `assumed: true`（报告可见）。
+- **落库**：`ticket.report_json` + 产物链接进 archive；面板票详情渲染 findings/pending 分区；auditBundle 原样含 report_json（导出即可复核）。
+- 验收：L1 `decide_next` 纯函数全分支；L2 无证据→pending；L3 挂排障回归集（建集条件同 §31.4）；L4 真实线上报错人工走一遍。
+
+## 37. 场景链三：开发助手（设计单 07，2026-12-12）
+
+- **破坏性四档**（挂 Policy.decide 的 action 分级）：
+
+| 档 | 例 | 审批形态 |
+| --- | --- | --- |
+| R0 只读 | 检索、读配置 | 直接执行 |
+| R1 产出不落地 | 写码（worktree）、发 PR 分支 | 免审批；产物在 `mastrapi/` 分支，人看 diff 合并 |
+| R2 外部副作用可回滚 | 触发 CI、提审批单、push 分支 | **先斩后奏**：执行+即时通知（域事件+IM），通知含撤回入口 |
+| R3 不可逆 | 合并主干、发布、改生产配置 | **dry-run 强制**：出清单 → `waiting_human` 人确认 → 执行 |
+
+- **dry-run 清单字段**：`{action, target, expected_diff, rollback_cmd, blast_radius}`；展示位=面板票详情+IM 卡片；确认后执行与清单逐项绑定（执行时再报 `dryrun.match|drift` 事件，drift 即停）。
+- **代码检索裁定**：不引入向量库；ripgrep+结构约定（AGENTS.md/目录约定）起步。**符号索引建不建=数据驱动**：排障/开发票实测单票检索调用 >8 次成为常态时才建（ctags 级），触发条件写死在此。
+- **互审不可绕过**：`review_policy.json` `{write_aliases:[...], review_aliases:[...不相交]}`；review 票入场时 Policy 校验「assignment 的 provider_id 与 model_alias 均不同于写票」——字段缺失=fail-closed 拒绝，不是放行。技术上评审人与写者同路径必 403。
+- **窄接口清单**（宿主侧参数校验，越界 400+事件）：`create_approval(template_id∈枚举, fields=模板白名单)`、`ci_trigger(project∈枚举, ref 模式匹配)`；参数校验全在宿主，模型只见模板。
+- **上线跟踪边界**：跟踪=观察源（cron/watchdog 查指标→trigger），归 trigger 侧；开发助手链只负责**注册观察**（`post_release_watch{metric, window, threshold}`），链本身不常驻。
+
+## 38. 场景链四：自我进化（设计单 08，2026-12-12）
+
+核心不是生成能力，是**验证与回滚能力**。
+
+- **不可自改清单=§31.3 九类**（策略/守卫/审计/台账/鉴权 + Effects 结构/迁移脚本/CI 配置/清单自身），逐类含理由与违规后果，改动一律人 PR。
+- **候选产生**：只在「同类第 N 次」（trigger_queue 同 key 窗内命中 N=5）时问一次；事后复盘只产统计不提问（防打扰）。候选=`evolve.candidate` 事件进面板。
+- **重放验证**：历史票输入（brief+环境 git sha）在 **L1 VM 沙箱**跑 旧/新 各一遍；对照器纯函数：`better = 新成功 ∧ (成本<旧90% ∨ 时长<旧80%) ∧ 无新增副作用`。对照组=同类窗内**全量分层**（禁挑好样本）；样本 <5 不做重放下结论。
+- **三层次不混**：事实→记忆（person namespace）；流程→skill 文件；**禁忌→Policy/checklist 断言**——禁忌写文本无效（模型可违反），断言在宿主执行位才成立（§31.3 硬拦机制的具体化）。
+- **审批与回滚**：面板候选详情=diff + 回放对照表（成功/成本/时长三列并排）+ 一键接受 → 生成**单条 commit**（一候选一 commit，禁止批量），合并主干恒人工；revert 粒度=该 commit。
+- **为何自修改反要最严档**：自我修改污染的是**决策者**，一次中毒影响其后全部任务——生成与执行隔离在 L1 VM、回归全量跑、人工合并三道闸缺一不可。
+- **膨胀与失效**：skill 命中计数（ledger purpose=`skill:<name>`）；90 天零命中自动归档（移 `skills/_archive/`+事件）；active skills ≤50、pending 候选 ≤20；Router 注入只给 top-k 命中条目标题，永不全量灌。
+- 验收：L1 对照器纯函数；L2 候选走 trigger 全链；L3 历史票重放「更好」比率+误判率（无此数据=盲飞，与其它 L3 同基线）；专项=模拟自改：隔离分支→全量回归→人工合并→单条 revert 可回滚，九类文件被改时 CI allowlist 硬拦。
