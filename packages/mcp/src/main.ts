@@ -4,8 +4,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 /**
- * mastrapi MCP 门面(stdio)。工具面瘦身原则:只开三个门面工具——
- * 派单 submit_task / 查询 task_status / 项目检索 wiki_search,全部转发给 daemon HTTP。
+ * mastrapi MCP 门面(stdio)。工具面瘦身原则:只开少量门面工具——
+ * 派单 submit_task / 查询 task_status / 项目检索 wiki_search / 只读台账 usage_query,
+ * 全部转发给 daemon HTTP(§32.1 受控扩展:加件须同步登记表)。
  * 平台的其余能力走 `mastrapi` CLI(零 schema token);这里只给 MCP 系客户端一个窄门。
  * daemon 地址:MASTRAPI_URL(默认 http://127.0.0.1:3470/v1);归属:MASTRAPI_MCP_USER/CHANNEL。
  */
@@ -83,6 +84,26 @@ server.registerTool(
           ? await api("/admin/ticket?" + new URLSearchParams({ id: ticket_id }))
           : await api("/admin/tickets"),
       );
+    } catch (e) {
+      return err(e);
+    }
+  },
+);
+
+server.registerTool(
+  "usage_query",
+  {
+    title: "查询用量台账",
+    description:
+      "Query the token/cost ledger (user × channel × purpose × model_class × transport). With your chat-scope token you only see your own rows; admin-scope tokens may pass user= to inspect that principal. Use for 'this week cost / which purpose burns tokens'.",
+    inputSchema: {
+      user: z.string().optional().describe("Admin-only: filter one principal"),
+    },
+  },
+  async ({ user }) => {
+    try {
+      const qs = user ? "?user=" + encodeURIComponent(user) : "";
+      return ok(await api("/usage" + qs));
     } catch (e) {
       return err(e);
     }

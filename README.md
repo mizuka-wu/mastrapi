@@ -35,8 +35,8 @@ submit(CLI/IM/webhook…) ─► Engine(单写者事务状态机)
 - `packages/router`：Router 对话层（**Mastra Agent** + tools 分派 Engine；会话历史存 `router_message` 表；`@mastra/core` posthog 遥测默认关闭）
 - `packages/ext`：extension 装载体系（`extensions.json` 注册表 + 运行时动态装载；插件只拿窄接口 `ExtApi`——`submit` 派单/`every` 崩溃安全 cron/`channel` 渠道注册/`exec` worker 算力注册/`http` 自有路由(`/v1/ext/<插件>/…`，webhook 型渠道的入站面)/`onStop` 关停钩子/`log`；**v2 声明面**：`permissions` 能力白名单硬闸（未声明即抛，缺省=v1 三件套兼容）、`requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）、依赖缺失/成环只失败受影响子树；内置插件（含渠道）：`extensions/deepwiki.ts`（cron+git：定期 clone/pull → worker 生成中文 wiki）、`extensions/archive.ts`（agent-git 会话归档：ticket/Router 对话/域事件/用量/pi 会话树按游标增量导出，git commit 成审计历史，可配 remote 推送）、`extensions/console.ts`/`feishu.ts`/`qqbot.ts`（渠道插件，见下）、`extensions/webapp.ts`（默认 webapp 渠道，见下）、`extensions/cfworker.ts`（worker 型算力，见下））
 - `packages/channel`：IM 渠道内核 = 纯总线（适配器注册表 + 回推路由；渠道即插件——console/飞书/QQ 机器人等协议全在 `extensions/*.ts` 经 `api.channel` 注册；ticket 渠道形如 `<adapter>:<target>`，完成报告经 `im_notify` 恰好一次回推原会话）
-- `packages/cli`：`mastrapi start|stop|submit|chat|ls|show|usage|wiki`
-- `packages/mcp`：MCP 门面（stdio）——恰好三个工具 `submit_task`/`task_status`/`wiki_search`，全部转发 daemon HTTP；其余能力走 CLI（工具面瘦身，省每轮 schema token）
+- `packages/cli`：`mastrapi start|stop|submit [--sandbox|--repo|--exec external]|chat|ls|show|usage|wiki`
+- `packages/mcp`：MCP 门面（stdio）——瘦面四工具 `submit_task`/`task_status`/`wiki_search`/`usage_query`，全部转发 daemon HTTP；其余能力走 CLI（工具面瘦身，省每轮 schema token）
 - `packages/repofs`：git 原语（R9）——托管仓库注册表 + 每工单 `mastrapi/<ticket>` worktree（物理并发）+ 双通道集成：git-only stack（`integrate`，冲突如实停留）/ GitButler 桥接（`--but`：`but apply`+`but merge` 逐条 land 主干）
 - `packages/webview`：`/panel` 控制页（自包含单页 + SSE 事件流，零外部资源）
 - `cf/runner`：Cloudflare runner（L2 轻量算力，选配）——模型写的 JS 进一次性 Dynamic Worker 沙箱（零网络），`caps.fetchAllowed/store` RPC 回 loader 执行（host 清单 + R2 制品），D1 任务状态；`mastrapi cf` 直连
@@ -55,9 +55,11 @@ node packages/cli/src/main.ts start        # daemon：网关 :3470 + Engine + Su
 node packages/cli/src/main.ts chat "帮我写一个带类型注解的 LRU 缓存，要有测试" --session s1   # Router 对话→自动分派任务
 node packages/cli/src/main.ts submit "写一个带类型注解的 LRU 缓存并自测" --user me --channel cli --alias worker
 node packages/cli/src/main.ts submit "不可信任务：跑这段脚本" --user me --channel cli --sandbox   # L1：quicksand 硬件隔离 VM（需 MASTRAPI_SANDBOX=1）
+node packages/cli/src/main.ts submit "外跑：整理 CSV 并出图" --user me --channel cli --exec external --caps model.remote,net
+node tools/external-agent-demo.mjs --caps model.remote,net   # 另一终端＝外部执行体,自己 poll/claim/心跳/回写
 node packages/cli/src/main.ts ls
 node packages/cli/src/main.ts show tkt_xxx   # stage 时间线 + 逐段耗时 + token 汇总 + 报告
-node packages/cli/src/main.ts usage          # user×channel×purpose×class×transport 台账
+node packages/cli/src/main.ts usage          # user×channel×purpose×class×transport×basis 台账（settled/reported_external 分列）
 ```
 
 上游模型别名在 `gw.json` 配置（示例默认指向 magpie 本地网关 `127.0.0.1:3425/v1`；本地 ollama/LM Studio 用 `transport:"local"` 别名，计量记 `cost=0`）。
@@ -72,7 +74,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **M3c extension 体系**：`cp docs/extensions.example.json .mastrapi/extensions.json` 启用即用；插件 = default-export `setup(api,config)`，窄接口 `ExtApi`（`submit`/`every`/`log`/`stateDir`）；cron 下次触发时刻持久化在 `ext_cron` 表——重启不重复触发、逾期补跑一次；内置 `extensions/deepwiki.ts`（clone/pull + wiki 生成派单，渠道 `cron:deepwiki` 审计）与 `extensions/archive.ts`（agent-git 会话归档，见 DESIGN §17）
 - [x] **M3e 沙箱执行**：`MASTRAPI_SANDBOX=1` + `submit --sandbox` 即走 VM(一次性构建镜像:`pip install 'quick-sandbox[alpine]'` + node 镜像装 pi 同版本 + save);实测 9.7s ready,uname 为 guest Linux,文件经 9p 落宿主,ledger 归因不变,daemon 重启无 QEMU 残留
 - [x] **M4 wiki 检索**：deepwiki 产物自动进 FTS5 三元组索引（中文子串可查，插件写完即搜得到）；三面消费——HTTP `/v1/wiki/search|tree|page`、CLI `mastrapi wiki <关键词>`、**Router 工具 `wiki_search`**（"哪个项目做过 X"零 token 回答，实测不再误派 worker）；面板新增 Wiki Tab（搜索/命中高亮/点击阅读）
-- [x] **MCP 门面**：`node packages/mcp/src/main.ts` 即 stdio MCP 服务器（magpie/任何 MCP 客户端 command 直配）；瘦面三工具 submit_task/task_status/wiki_search，归属默认 `mcp@mcp` 可覆盖，`sandbox:true`→L1；`tools/mcp-smoke-test.mjs` 回环验收进 CI
+- [x] **MCP 门面**：`node packages/mcp/src/main.ts` 即 stdio MCP 服务器（magpie/任何 MCP 客户端 command 直配）；瘦面四工具 submit_task/task_status/wiki_search/usage_query（usage_query 只读，chat scope 只见本人），归属默认 `mcp@mcp` 可覆盖，`sandbox:true`→L1；`tools/mcp-smoke-test.mjs` 回环验收进 CI
 - [x] **R9 GitButler 集成面**：`mastrapi repo add <name> <url>` 注册托管仓库 → `submit --repo` 的工单直接在 `mastrapi/<ticket>` worktree 里干活（成功自动收口提交，session/.agentdir 永不入库），多工单物理并发；落地两条路：`integrate <repo> <tkt…> [--push]`（git-only stack，冲突停在最后成功点）或 `--but`（GitButler `but merge` 逐条 land 主干推 origin，实测双工单落 `origin/main`）
 - [x] **R5 CF runner(选配)**:`cf/runner` 部署到 Workers(免费额度可跑)--Code Mode 官方形态(Dynamic Workers + capability RPC,无 eval),D1 状态 + R2 制品回传,`mastrapi cf health|submit|status|get` 直连;`tools/cf-runner-test.mjs` 全链验收进 CI
 - [x] **ext v2 拓展面**：`permissions` 权限声明（硬闸拒绝）+ `requires` 依赖拓扑装载 + `provides` 服务注入（`api.deps`）+ `api.exec` worker 型算力槽——Cloudflare runner 由 `extensions/cfworker.ts` 挂成远程算力插件（CF 降为插件而非内核路由层，DESIGN §23），Router 经 `remote_exec` 工具直接消费（便宜计算不派 worker）；验收 `tools/ext-v2-test.mjs`（拓扑/注入/越权拒绝/失败子树/remote_exec 全链/cfworker×stub-runner 协议，CI 常跑）
@@ -85,6 +87,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **M8 主动性（DSH 最后拼图）**：`trigger_queue` + 两级过滤（规则零成本 ignore → 廉价模型 YES/NO → Router 复核）+ Watchdog（session mtime 进展证据，停顿免过滤直审，同进展点去重）；`api.trigger`/`POST /v1/trigger`/CLI 三面入队，面板可见省账统计；验收 `tools/trigger-test.mjs`
 - [x] **M9 自控（多人前提）**：`principals.json` 具名票（token→已验证 user + scope panel/chat/admin + 日预算）；归因以票面为准（自报作废）；hard 预算网关预检 429、soft 越线每日一条域事件；面板预算水位。`MASTRAPI_TOKEN` 共享票=legacy 零变化；验收 `tools/quota-test.mjs`
 - [x] **M10 面板二期**：审计包导出 `/panel/audit?ticket=`（JSON 整包 / JSONL 一行一记录：票+派遣+阶段时间线+账+域事件全记录）；票详情阶段耗时瀑布条；近 7 日 user×日 成本趋势格；验收 `tools/audit-test.mjs`
+- [x] **M11 执行体接入（拉取面 + 两本账 + 活体演示）**：`submit --exec external --caps a,b` 不预建 assignment、不启本机 pi worker，外部执行体经 `GET /v1/exec/poll` → `POST /v1/exec/claim|heartbeat|report` 自领（中心永不主动连执行体）；能力未声明按最小集 fail-closed，claim 单行 CAS 唯一，租约过期 watchdog 回收 `attempt++`（3 次弃单），迟到 report 409 + `exec.late_report` 留痕；自报账 `basis=reported_external` 与网关实测 `settled` 分列（`show`/`usage`/面板/审计，unreported 单列不并 0）。演示执行体 `tools/external-agent-demo.mjs`；验收 `tools/exec-test.mjs`（engine 状态机）+ `tools/exec-live-test.mjs`（真 daemon + 外部执行体进程走 HTTP 全链，CI）
 - [ ] **M3c+** 更多渠道（Telegram 按裁定暂缓）、R2→沙箱输入面（暂无消费者）、面板端小模型（选配）、观察源插件按需拼装（群聊监控/CI 回调→trigger）、ModelQueue 优先级（交互抢占后台）——pi-in-VM 已随 L1 实现（VM 内即完整 pi agent）
 
 ## License

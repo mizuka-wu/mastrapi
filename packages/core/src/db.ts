@@ -59,8 +59,25 @@ export function migrate(db: DatabaseSync): void {
   CREATE INDEX IF NOT EXISTS idx_ledger_ticket ON usage_ledger(ticket);
   CREATE INDEX IF NOT EXISTS idx_ledger_user_day ON usage_ledger(user, ts);
   CREATE INDEX IF NOT EXISTS idx_effects_due ON effects(status, next_ts);
+  CREATE TABLE IF NOT EXISTS exec_leases (
+    id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES ticket(id),
+    executor TEXT NOT NULL, created_ts TEXT NOT NULL, expires_ts TEXT NOT NULL,
+    assignment_id TEXT, status TEXT NOT NULL DEFAULT 'active'
+  );
+  CREATE INDEX IF NOT EXISTS idx_lease_ticket ON exec_leases(ticket_id, status);
+  CREATE INDEX IF NOT EXISTS idx_lease_expiry ON exec_leases(status, expires_ts);
   `);
   // 旧库加列:CREATE IF NOT EXISTS 不补新字段,PRAGMA 探测后补。
   const cols = db.prepare("PRAGMA table_info(ticket)").all() as unknown as { name: string }[];
   if (!cols.some((c) => c.name === "repo")) db.exec("ALTER TABLE ticket ADD COLUMN repo TEXT");
+  // M11 拉取面:external 派单提示 / 能力声明 / 尝试计数;两本账 basis 列。
+  if (!cols.some((c) => c.name === "exec_hint")) {
+    db.exec("ALTER TABLE ticket ADD COLUMN exec_hint TEXT");
+    db.exec("ALTER TABLE ticket ADD COLUMN caps TEXT");
+    db.exec("ALTER TABLE ticket ADD COLUMN exec_attempts INTEGER NOT NULL DEFAULT 0");
+  }
+  const lcols = db.prepare("PRAGMA table_info(usage_ledger)").all() as unknown as { name: string }[];
+  if (!lcols.some((c) => c.name === "basis")) {
+    db.exec("ALTER TABLE usage_ledger ADD COLUMN basis TEXT NOT NULL DEFAULT 'settled'");
+  }
 }

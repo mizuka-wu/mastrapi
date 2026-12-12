@@ -98,7 +98,12 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       return true;
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-    const r = engine.submit({ text, user: verifiedUser(req) ?? str(raw.user), channel: str(raw.channel), alias: str(raw.alias), envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo) });
+    const r = engine.submit({
+      text, user: verifiedUser(req) ?? str(raw.user), channel: str(raw.channel), alias: str(raw.alias),
+      envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo),
+      execHint: raw.execHint === "external" ? "external" : undefined,
+      caps: Array.isArray(raw.caps) ? raw.caps.map(String) : undefined,
+    });
     sendJson(res, 201, { ok: true, ...r });
     return true;
   }
@@ -119,6 +124,70 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
     const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
     const r = engine.addTrigger({ source: str(raw.source) ?? "api", kind, text, key: str(raw.key) });
     sendJson(res, 201, { ok: true, ...r });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/exec/poll") {
+    const caps = (url.searchParams.get("caps") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    sendJson(res, 200, { tasks: engine.execPoll(caps, Number(url.searchParams.get("limit") ?? "5")) });
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/exec/claim") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+    const caps = Array.isArray(raw.caps) ? raw.caps.map(String) : [];
+    const r = engine.execClaim(
+      str(raw.executor) ?? verifiedUser(req) ?? "anon",
+      String(raw.ticket_id ?? ""), caps,
+      typeof raw.ttl_ms === "number" && raw.ttl_ms > 0 ? raw.ttl_ms : undefined,
+    );
+    sendJson(res, r.ok ? 200 : 409, r);
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/exec/heartbeat") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const r = engine.execHeartbeat(String(raw.lease_id ?? ""));
+    sendJson(res, r.ok ? 200 : 410, r);
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/exec/report") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const usage = (typeof raw.usage === "object" && raw.usage !== null ? raw.usage : undefined) as
+      { tokens_in?: number; tokens_out?: number; cost?: number } | undefined;
+    const r = engine.execReport(String(raw.lease_id ?? ""), raw.ok !== false, {
+      result: typeof raw.result === "string" ? raw.result : undefined,
+      error: typeof raw.error === "string" ? raw.error : undefined,
+      usage,
+    });
+    sendJson(res, r.ok ? 200 : 409, r.ok ? r : { ...r, error: "late report rejected (see exec.late_report event)" });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/usage") {
+    // chat scope 只见本人;admin/legacy 可看全量或指定 user(MCP usage_query 走这条)。
+    const p = principalOf(req);
+    let user = verifiedUser(req);
+    if (p && (p.scope === "admin" || p.legacy)) {
+      const q = url.searchParams.get("user");
+      if (q) user = q;
+    }
+    sendJson(res, 200, { rows: engine.usageSummary(user ?? undefined) });
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/admin/tickets") {
@@ -342,7 +411,7 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
   const res = await fetch(`http://127.0.0.1:${port}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined }),
+    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" ? "external" : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined }),
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
@@ -350,7 +419,9 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
     process.exitCode = 1;
     return;
   }
-  console.log(`ticket ${String(body.ticketId)} (assignment ${String(body.assignmentId)})`);
+  console.log(body.assignmentId
+    ? `ticket ${String(body.ticketId)} (assignment ${String(body.assignmentId)})`
+    : `ticket ${String(body.ticketId)} (external:等 /v1/exec/poll 领取)`);
 }
 
 async function cmdTrigger(args: string[], flags: Record<string, string>): Promise<void> {
@@ -570,6 +641,16 @@ function cmdShow(id: string): void {
   console.log(`ticket   ${t.id}`);
   console.log(`title    ${t.title}`);
   console.log(`stage    ${t.stage}   alias ${t.model_alias}   user ${t.user}@${t.channel}`);
+  if (t.exec_hint === "external") {
+    let caps: string[] = ["model.local"];
+    try {
+      const parsed = t.caps ? (JSON.parse(t.caps) as unknown) : null;
+      if (Array.isArray(parsed) && parsed.length) caps = parsed.map(String);
+    } catch {
+      /* 坏 caps 落最小集,与引擎 fail-closed 一致 */
+    }
+    console.log(`exec     external   caps=${caps.join(",")}   attempts=${t.exec_attempts}`);
+  }
   console.log("timeline");
   let prev: number | undefined;
   for (const s of v.timeline) {
@@ -581,7 +662,14 @@ function cmdShow(id: string): void {
     console.log(`assign   ${a.id} ${a.status}  in=${a.tokens_in} out=${a.tokens_out}${a.error ? `  err=${a.error}` : ""}`);
     if (a.session_dir) console.log(`         session: ${a.session_dir}`);
   }
-  console.log(`ledger   calls=${v.usage.calls} in=${v.usage.tokens_in} out=${v.usage.tokens_out} cache=${v.usage.cache_read} cost=${v.usage.cost.toFixed(4)}`);
+  // 两本账分列呈现(§32.4):settled=经网关实测,reported_external=外部自报;无行=unreported。
+  if (v.by_basis.length === 0) {
+    console.log("ledger   unreported(无账行——外部执行体未自报)");
+  } else {
+    for (const b of v.by_basis) {
+      console.log(`ledger   ${b.basis.padEnd(18)} calls=${b.calls} in=${b.tokens_in} out=${b.tokens_out} cache=${b.cache_read} cost=${b.cost.toFixed(4)}`);
+    }
+  }
   if (t.report) {
     console.log("--- report ---");
     console.log(t.report);
@@ -591,9 +679,9 @@ function cmdShow(id: string): void {
 
 function cmdUsage(): void {
   const engine = new Engine(stateDir);
-  console.log("user × channel × purpose × class × transport");
+  console.log("user × channel × purpose × class × transport × basis");
   for (const r of engine.usageSummary()) {
-    console.log(`  ${r.user.padEnd(10)} ${r.channel.padEnd(6)} ${r.purpose.padEnd(8)} ${String(r.model_class).padEnd(5)} ${r.transport.padEnd(8)} calls=${String(r.calls).padStart(3)} in=${String(r.tokens_in).padStart(7)} out=${String(r.tokens_out).padStart(5)} cost=${r.cost.toFixed(4)}`);
+    console.log(`  ${r.user.padEnd(10)} ${r.channel.padEnd(6)} ${r.purpose.padEnd(13)} ${String(r.model_class).padEnd(5)} ${r.transport.padEnd(8)} ${r.basis.padEnd(18)} calls=${String(r.calls).padStart(3)} in=${String(r.tokens_in).padStart(7)} out=${String(r.tokens_out).padStart(5)} cost=${r.cost.toFixed(4)}`);
   }
   console.log("stage durations (last tickets)");
   for (const d of engine.stageDurations().slice(-14)) {
@@ -669,6 +757,6 @@ switch (cmd) {
     await cmdCf(positional, flags);
     break;
   default:
-    console.log("usage: mastrapi <start|stop|submit [--repo]|chat|trigger|ls|show|usage|wiki|repo|integrate|cf health|status|get>");
+    console.log("usage: mastrapi <start|stop|submit [--exec external] [--caps a,b]|chat|trigger|ls|show|usage|wiki|repo|integrate|cf health|status|get>");
     process.exitCode = cmd ? 1 : 0;
 }

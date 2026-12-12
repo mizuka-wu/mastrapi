@@ -448,10 +448,10 @@ PolyStrata/Strata 推理引擎（magpie+本地端点已覆盖）、TeamHub 式�
 
 ## 20. MCP 门面（2026-12-10 落地）
 
-- **形态**：`packages/mcp/src/main.ts` = stdio MCP 服务器（`@modelcontextprotocol/sdk`+zod4，Node 原生跑 .ts 零构建）。纯翻译层：三工具全部转发 daemon HTTP——不 import 内核，daemon 挂了报 isError 而非崩客户端。
-- **瘦面裁定**（§12.3）：恰好三个门面工具 `submit_task`/`task_status`/`wiki_search`。平台其余能力一律走 `mastrapi` CLI（分层 --help 按需学习，不占每轮 schema token）——MCP 侧扩张=回归税，冻结。
+- **形态**：`packages/mcp/src/main.ts` = stdio MCP 服务器（`@modelcontextprotocol/sdk`+zod4，Node 原生跑 .ts 零构建）。纯翻译层：工具全部转发 daemon HTTP——不 import 内核，daemon 挂了报 isError 而非崩客户端。
+- **瘦面裁定**（§12.3）：最初恰好三个门面工具 `submit_task`/`task_status`/`wiki_search`，平台其余能力一律走 `mastrapi` CLI（分层 --help 按需学习，不占每轮 schema token）。§32.1 改为**受控扩展 + 登记清单**：现已加 `usage_query`（只读，chat scope 只见本人），加件须同步 §32.1 表。
 - **归属**：默认 `user=mcp, channel=mcp`，args 可逐次覆盖（审计上 MCP 来客与 IM/CLI 同一套归属体系，无需特判）；`sandbox:true`→`envTier=l1`。
-- **验收**：`tools/mcp-smoke-test.mjs` 回环 mock daemon + 真 spawn，走完整 JSON-RPC（initialize→tools/list 恰三件→三工具 call：中文查询透传、默认归属、sandbox 映射、透传覆盖）。CI 常跑。
+- **验收**：`tools/mcp-smoke-test.mjs` 回环 mock daemon + 真 spawn，走完整 JSON-RPC（initialize→tools/list→三工具 call：中文查询透传、默认归属、sandbox 映射、透传覆盖）。CI 常跑。
 - **接入**：`docs/mcp.example.json` 片段，magpie Library→MCP 直配。
 
 ---
@@ -588,7 +588,7 @@ DSH 语义的最后一块移植：**没人交代时它也在干活，且 ignore 
 ### 31.4 测试五分层落位
 
 - **L1 契约（CI 阻塞）**：新增判定式（停止条件、口径换算、租约状态机、ACL 求交）必须抽纯函数并在既有测试脚本内断言；typecheck 是底线。
-- **L2 集成（CI 阻塞）**：现 13 组真链测试即 L2 全集；新场景链以"再加一组真链脚本"为合入标准。
+- **L2 集成（CI 阻塞）**：现 16 组真链测试即 L2 全集；新场景链以"再加一组真链脚本"为合入标准。
 - **L3 真实模型回归（不阻塞，看趋势）**：建集前提=面板有 ≥2 周真实票。选例：从 ticket 按 purpose×stage 终态分层抽 20–30 条，人写 pass 判据（引用证据行号/预算上限/是否正确反问）；`router-eval-test` 同型脚本跑真 gw，周节奏出通过率与单例成本曲线。
 - **L4 场景人验**：每场景链一份 checklist，结果记在该设计单 issue（人跑，非脚本）。
 - **L5 哨兵**：smoke.yml 守"还活着"；域事件哨兵（budget.soft、watchdog 停滞、迟到 report 被拒）在面板事件流出红行——不阻塞、但没人看会响。
@@ -612,8 +612,8 @@ ToolCall { tool, args, idempotency_key, ticket?, principal }
 | workflow | Mastra workflow steps | step 级 key | step 边界停，checkpoint 可续 |
 | human | 通知+回执 | 回执一次有效 | 不可中断，只可过期（默认 72h→升级 owner） |
 
-MCP 工具面从「恰好三个冻结」改为**受控扩展 + 登记清单**（清单落 `packages/mcp/src/tools.ts`，加件须同步本表）：
-- 已有：`wiki_search`、`submit_ticket`、`ticket_show`
+MCP 工具面从「恰好三个冻结」改为**受控扩展 + 登记清单**（清单落 `packages/mcp/src/main.ts` 的 `registerTool` 注册表，加件须同步本表与 `tools/mcp-smoke-test.mjs` 的 tools/list 断言）：
+- 已有：`submit_task`、`task_status`、`wiki_search`
 - 提升：`usage_query`（只读，scope=chat；替代 CLI 面给人用）
 - 保持私有：`repo_add` / `repo_integrate`（写面副作用，CLI/admin only）；Router 内部件
 
@@ -643,6 +643,25 @@ MCP 工具面从「恰好三个冻结」改为**受控扩展 + 登记清单**（
 ### 32.5 waiting_human / waiting_exec
 
 stage 序列扩为 `open → queued → working → waiting_exec | waiting_human → ready | failed`。human executor 的通知走责任人现渠道 `send()`，回执=IM 回复或面板按钮 → 即 `report`。超时 72h 升级 owner（域事件 `human.timeout`）。06 排障链的反问、07 审批档全部挂这两个状态，不再各造中断机制。
+
+### 32.6 活体演示：外跑任务全链（2026-12-12 落地）
+
+两层验收：`tools/exec-test.mjs` 是 engine 级状态机（CAS/心跳/回收/attempt/两本账），`tools/exec-live-test.mjs` 是**活体**——真 daemon（临时 `MASTRAPI_HOME` + 随机端口）+ 真 CLI + 真外部执行体进程，全程走 HTTP `/v1/exec/*`。
+
+三步演示（可照抄）：
+
+```bash
+# 1) 派对外跑单：不预建 assignment、不启本机 pi worker
+node packages/cli/src/main.ts submit "整理 CSV 并出图" --exec external --caps model.remote,net --user demo
+# 2) 外部执行体上来领活（零依赖演示脚本 = §32.3 四条协议的最小实现）
+node tools/external-agent-demo.mjs --caps model.remote,net --work-ms 1200 --verify-late-report
+# 3) 读回：stage ready · external/caps/attempts · ledger 按 basis 分列
+node packages/cli/src/main.ts show tkt_xxx
+```
+
+`external-agent-demo.mjs` 只做四件事：poll（`caps` 不够=空数组，正常）→ claim（409=被抢/能力不足）→ heartbeat（410=租约已回收，弃做）→ report（409=迟到，中心留 `exec.late_report`）。`--cmd '命令'` 让活真的在外部机器上跑（stdout 进 report），缺省模拟计算；`--verify-late-report` 收口后再回写一次自检 409。
+
+活体断言（CI 常跑）：caps 双 fail-closed（HTTP 面）、claim 唯一、心跳续租、过期回收→`queued`+`attempt=1`、心跳 410、迟到 409+域事件、`/panel/state` 与 `/panel/audit` 读到 `external:<executor>` 派遣与 `reported_external` 账行、`/v1/usage` 汇总含 `basis`。端到端约 5s（不含 daemon 启动）。呈现面同步收口：`show`/`usage`/面板详情/面板汇总全部按 basis 分列，外报成本标明"外报估算"，不与 settled 混算（§32.4 铁律）。
 
 ## 33. 身份与权限：OAuth2、统一身份表、渠道身份转换、检索期隔离（设计单 03，2026-12-12）
 

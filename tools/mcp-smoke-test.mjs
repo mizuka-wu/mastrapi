@@ -1,6 +1,7 @@
-// MCP 门面验收:回环 mock daemon(仅 4 个端点)+ spawn packages/mcp/src/main.ts(stdio)。
-// 走真实 MCP JSON-RPC:initialize → tools/list(恰三工具)→ tools/call wiki_search/task_status/submit_task,
-// 断言归属默认值(user=mcp)与透传、sandbox→envTier=l1、daemon 不可达时 isError。无需真 daemon。
+// MCP 门面验收:回环 mock daemon(仅 5 个端点)+ spawn packages/mcp/src/main.ts(stdio)。
+// 走真实 MCP JSON-RPC:initialize → tools/list(受控扩展四工具)→ tools/call
+// wiki_search/task_status/submit_task/usage_query,断言归属默认值(user=mcp)与透传、
+// sandbox→envTier=l1、usage 范围参数、daemon 不可达时 isError。无需真 daemon。
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 
@@ -23,6 +24,8 @@ const daemon = createServer((req, res) => {
     } else if (url.pathname === "/v1/wiki/search") {
       wikiHits = 1;
       res.end(JSON.stringify({ query: url.searchParams.get("q"), hits: [{ repo: "demo", path: "overview.md", title: "t", snippet: "s" }] }));
+    } else if (url.pathname === "/v1/usage") {
+      res.end(JSON.stringify({ rows: [{ user: url.searchParams.get("user") ?? "mcp", basis: "reported_external", transport: "external", calls: 1, cost: 0.1 }] }));
     } else {
       res.writeHead(404, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "no route " + url.pathname }));
@@ -96,7 +99,7 @@ daemon.listen(0, "127.0.0.1", async () => {
 
   const list = await rpc("tools/list", {});
   const names = (list.result?.tools ?? []).map((t) => t.name).sort();
-  assert(JSON.stringify(names) === JSON.stringify(["submit_task", "task_status", "wiki_search"]), "tools: " + names);
+  assert(JSON.stringify(names) === JSON.stringify(["submit_task", "task_status", "usage_query", "wiki_search"]), "tools: " + names);
   const submitTool = list.result.tools.find((t) => t.name === "submit_task");
   assert(submitTool.inputSchema?.properties?.text?.type === "string", "submit_task schema: " + JSON.stringify(submitTool.inputSchema).slice(0, 200));
 
@@ -116,6 +119,13 @@ daemon.listen(0, "127.0.0.1", async () => {
 
   const st = await rpc("tools/call", { name: "task_status", arguments: { ticket_id: "tkt_mock1" } });
   assert(textOf(st).includes("tkt_mock1"), "task_status: " + textOf(st).slice(0, 120));
+
+  const u = await rpc("tools/call", { name: "usage_query", arguments: {} });
+  assert(!u.result.isError && textOf(u).includes("reported_external"), "usage_query: " + textOf(u).slice(0, 120));
+  assert(seen.some((r) => r.path === "/v1/usage" && !r.query.user), "usage_query 未带 user 时 daemon 收到不带过滤的查询");
+  const u2 = await rpc("tools/call", { name: "usage_query", arguments: { user: "alice" } });
+  assert(!u2.result.isError, "usage_query(user) isError");
+  assert(seen.some((r) => r.path === "/v1/usage" && r.query.user === "alice"), "usage_query user 过滤未传给 daemon");
 
   child.stdin.end();
   child.kill();

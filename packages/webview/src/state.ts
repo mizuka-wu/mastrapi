@@ -21,6 +21,7 @@ export interface TicketView {
   channel: string;
   alias: string;
   env_tier: string;
+  exec_hint: string | null;
   created_ts: string;
   updated_ts: string;
   report_preview: string;
@@ -42,6 +43,7 @@ export interface UsageGroup {
   purpose: string;
   model_class: string | null;
   transport: string;
+  basis: string;
   calls: number;
   tokens_in: number;
   tokens_out: number;
@@ -60,6 +62,7 @@ export interface TicketDetail {
   assignments: AssignmentRow[];
   timeline: TimelineEntry[];
   usage: TicketUsage;
+  by_basis: { basis: string; calls: number; tokens_in: number; tokens_out: number; cache_read: number; cost: number }[];
 }
 
 export interface PanelStats {
@@ -71,6 +74,8 @@ export interface PanelStats {
   tokens_in: number;
   tokens_out: number;
   cost: number;
+  /** 其中外部执行体自报(reported_external),与 settled 分列不并账(§32.4)。 */
+  cost_external: number;
 }
 
 export interface PanelState {
@@ -173,6 +178,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
       channel: t.channel,
       alias: t.model_alias,
       env_tier: t.env_tier,
+      exec_hint: t.exec_hint,
       created_ts: t.created_ts,
       updated_ts: t.updated_ts,
       report_preview: report.length > REPORT_PREVIEW ? `${report.slice(0, REPORT_PREVIEW)}…` : report,
@@ -189,11 +195,13 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
   let tokensIn = 0;
   let tokensOut = 0;
   let cost = 0;
+  let costExternal = 0;
   for (const g of usageSummary) {
     calls += g.calls;
     tokensIn += g.tokens_in;
     tokensOut += g.tokens_out;
     cost += g.cost;
+    if (g.basis === "reported_external") costExternal += g.cost;
   }
 
   const recentRows = engine.db
@@ -220,6 +228,7 @@ export function buildState(engine: Engine, ticketId?: string, budgets: BudgetRow
       tokens_in: tokensIn,
       tokens_out: tokensOut,
       cost,
+      cost_external: costExternal,
     },
     tickets: views,
     stageDurations,

@@ -5,7 +5,7 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { openDb } from "./db.ts";
 import { WikiIndex } from "./wiki.ts";
 
-export type Stage = "open" | "queued" | "working" | "ready" | "failed" | "ended";
+export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended";
 
 export interface SubmitInput {
   text: string;
@@ -15,6 +15,10 @@ export interface SubmitInput {
   envTier?: string;
   /** 绑定的托管仓库名(repofs `repo add` 注册过);worker 直接在 mastrapi/<ticket> worktree 里干活。 */
   repo?: string;
+  /** M11 拉取面:external=不外派本机 worker,等外部执行体 poll/claim。 */
+  execHint?: "external";
+  /** 任务声明能力(§32 封闭词表);缺省=最小集 fail-closed。 */
+  caps?: string[];
 }
 
 export interface LedgerRecord {
@@ -37,6 +41,8 @@ export interface LedgerRecord {
   latency_ms: number;
   http_status: number | null;
   cost: number;
+  /** M11 两本账:实测=settled(默认),外部执行体自报=reported_external。 */
+  basis?: "settled" | "reported_external";
 }
 
 export interface TicketRow {
@@ -54,6 +60,9 @@ export interface TicketRow {
   repo: string | null;
   report: string | null;
   report_ts: string | null;
+  exec_hint: string | null;
+  caps: string | null;
+  exec_attempts: number;
 }
 
 export interface AssignmentRow {
@@ -177,21 +186,25 @@ export class Engine {
     const user = input.user ?? "local";
     const channel = input.channel ?? "cli";
     const alias = input.alias ?? "worker";
+    const external = input.execHint === "external";
     const triggerId = uid("trg");
     const ticketId = uid("tkt");
-    const assignmentId = uid("asg");
+    const assignmentId = external ? "" : uid("asg");
     const title = input.text.slice(0, 72).replace(/\s+/g, " ");
     this.db.exec("BEGIN");
     try {
       this.db.prepare("INSERT INTO trigger_msg(id,ts,source,channel,sender,text) VALUES(?,?,?,?,?,?)")
         .run(triggerId, now(), channel, channel, user, input.text);
-      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(ticketId, now(), now(), "open", title, input.text, user, channel, triggerId, alias, input.envTier ?? "l0", input.repo ?? null);
+      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(ticketId, now(), now(), "open", title, input.text, user, channel, triggerId, alias, input.envTier ?? "l0",
+          input.repo ?? null, external ? "external" : null, input.caps?.length ? JSON.stringify(input.caps) : null);
       this.db.prepare("INSERT INTO stage_history(ticket_id,stage,ts,note) VALUES(?,?,?,?)").run(ticketId, "open", now(), null);
-      this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(assignmentId, ticketId, now(), "pending");
-      this.db.prepare("INSERT INTO effects(kind,payload,status,next_ts) VALUES(?,?,?,?)")
-        .run("launch_worker", JSON.stringify({ assignmentId, ticketId }), "pending", now());
+      if (!external) {
+        this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(assignmentId, ticketId, now(), "pending");
+        this.db.prepare("INSERT INTO effects(kind,payload,status,next_ts) VALUES(?,?,?,?)")
+          .run("launch_worker", JSON.stringify({ assignmentId, ticketId }), "pending", now());
+      }
       this.db.exec("COMMIT");
     } catch (e) {
       this.db.exec("ROLLBACK");
@@ -199,17 +212,17 @@ export class Engine {
     }
     this.setStage(ticketId, "queued");
     this.emit("trigger.received", `trigger:${triggerId}`, { user, channel, ticketId });
-    this.emit("ticket.created", `ticket:${ticketId}`, { alias, user, channel });
+    this.emit("ticket.created", `ticket:${ticketId}`, { alias, user, channel, exec: external ? "external" : "local" });
     return { ticketId, triggerId, assignmentId };
   }
 
   recordLedger(rec: LedgerRecord): void {
     this.db.prepare(`INSERT INTO usage_ledger(gw_request_id,ts,user,channel,purpose,ticket,assignment,provider,model_id,model_class,
-      tokens_in,tokens_out,cache_read,reasoning,transport,status,latency_ms,http_status,cost)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      tokens_in,tokens_out,cache_read,reasoning,transport,status,latency_ms,http_status,cost,basis)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(rec.gw_request_id, rec.ts, rec.user, rec.channel, rec.purpose, rec.ticket, rec.assignment, rec.provider,
         rec.model_id, rec.model_class, rec.tokens_in, rec.tokens_out, rec.cache_read, rec.reasoning,
-        rec.transport, rec.status, rec.latency_ms, rec.http_status, rec.cost);
+        rec.transport, rec.status, rec.latency_ms, rec.http_status, rec.cost, rec.basis ?? "settled");
   }
 
   getAssignment(id: string): AssignmentRow | undefined {
@@ -280,6 +293,7 @@ export class Engine {
   }
 
   tick(): void {
+    this.recoverExecLeases();
     const due = typedAll<EffectRow>(
       this.db.prepare("SELECT id,kind,payload,attempts FROM effects WHERE status='pending' AND next_ts<=? ORDER BY id LIMIT 8"),
       now(),
@@ -362,6 +376,159 @@ export class Engine {
     this.db.prepare("UPDATE trigger_queue SET next_ts=? WHERE id=?").run(new Date(Date.now() + afterMs).toISOString(), id);
   }
 
+  // ------- 拉取面(M11:外部执行体 poll/claim/heartbeat/report,§32) -------
+
+  /** 未声明能力的任务按最小集(fail-closed,§32.2)。 */
+  static readonly MIN_CAPS = ["model.local"];
+  static readonly LEASE_TTL_MS = 900_000;
+  static readonly MAX_ATTEMPTS = 3;
+
+  private declaredCaps(ticket: TicketRow): string[] {
+    if (!ticket.caps) return Engine.MIN_CAPS;
+    try {
+      const arr = JSON.parse(ticket.caps) as unknown;
+      return Array.isArray(arr) && arr.length ? arr.map(String) : Engine.MIN_CAPS;
+    } catch {
+      return Engine.MIN_CAPS;
+    }
+  }
+
+  /** 可领任务=external 且 queued 且无有效租约,且执行体能力 ⊇ 任务声明(执行体未声明=领不到,双 fail-closed)。 */
+  execPoll(executorCaps: string[], limit = 5): { ticket_id: string; title: string; brief: string; caps: string[]; attempt: number }[] {
+    if (!executorCaps.length) return [];
+    const rows = typedAll<TicketRow>(this.db.prepare(`
+      SELECT t.* FROM ticket t
+      WHERE t.exec_hint='external' AND t.stage='queued'
+        AND NOT EXISTS (SELECT 1 FROM exec_leases l WHERE l.ticket_id=t.id AND l.status='active' AND l.expires_ts>?)
+      ORDER BY t.created_ts LIMIT 50`), now());
+    const out: { ticket_id: string; title: string; brief: string; caps: string[]; attempt: number }[] = [];
+    for (const t of rows) {
+      const need = this.declaredCaps(t);
+      if (need.every((c) => executorCaps.includes(c))) {
+        out.push({ ticket_id: t.id, title: t.title, brief: t.brief, caps: need, attempt: t.exec_attempts });
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  }
+
+  /** 单行 CAS:并发双 claim 恰好一成功,其余 409(taken)。 */
+  execClaim(executor: string, ticketId: string, executorCaps: string[], ttlMs = Engine.LEASE_TTL_MS):
+    { ok: true; leaseId: string; expiresAt: string } | { ok: false; conflict: "no_ticket" | "stage" | "taken" | "caps" } {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const t = this.getTicket(ticketId);
+      if (!t || t.exec_hint !== "external") {
+        this.db.exec("ROLLBACK");
+        return { ok: false, conflict: "no_ticket" };
+      }
+      const held = typed<{ id: string }>(
+        this.db.prepare("SELECT id FROM exec_leases WHERE ticket_id=? AND status='active' AND expires_ts>?"), ticketId, now());
+      if (held) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, conflict: "taken" };
+      }
+      if (t.stage !== "queued" && t.stage !== "waiting_exec") {
+        this.db.exec("ROLLBACK");
+        return { ok: false, conflict: "stage" };
+      }
+      const need = this.declaredCaps(t);
+      if (!executorCaps.length || !need.every((c) => executorCaps.includes(c))) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, conflict: "caps" };
+      }
+      const leaseId = uid("lse");
+      const assignmentId = uid("asg");
+      const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+      this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,started_ts,status,cwd) VALUES(?,?,?,?,?,?)")
+        .run(assignmentId, ticketId, now(), now(), "running", `external:${executor}`);
+      this.db.prepare("INSERT INTO exec_leases(id,ticket_id,executor,created_ts,expires_ts,assignment_id,status) VALUES(?,?,?,?,?,?,?)")
+        .run(leaseId, ticketId, executor, now(), expiresAt, assignmentId, "active");
+      this.db.exec("COMMIT");
+      this.setStage(ticketId, "working", `claimed by ${executor}`);
+      this.emit("exec.claimed", `ticket:${ticketId}`, { executor, lease: leaseId });
+      return { ok: true, leaseId, expiresAt };
+    } catch (e) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch { /* outer caller surfaces */ }
+      throw e;
+    }
+  }
+
+  execHeartbeat(leaseId: string, ttlMs = Engine.LEASE_TTL_MS): { ok: true; expiresAt: string } | { ok: false; gone: true } {
+    const l = typed<{ id: string; ticket_id: string; executor: string; assignment_id: string | null; status: string; expires_ts: string }>(
+      this.db.prepare("SELECT * FROM exec_leases WHERE id=?"), leaseId);
+    if (!l || l.status !== "active") return { ok: false, gone: true };
+    if (l.expires_ts <= now()) {
+      this.reclaimLease(l); // 心跳撞见过期=同一回收路径(attempt++/回 queued),不得只标状态
+      return { ok: false, gone: true };
+    }
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    this.db.prepare("UPDATE exec_leases SET expires_ts=? WHERE id=?").run(expiresAt, leaseId);
+    return { ok: true, expiresAt };
+  }
+
+  /** 迟到回写(租约过期/已消费/未知)一律拒绝并留痕——已重新派发的票不得被旧结果覆盖。 */
+  execReport(leaseId: string, ok: boolean, data: { result?: string; error?: string; usage?: { tokens_in?: number; tokens_out?: number; cost?: number } }):
+    { ok: true } | { ok: false; rejected: "late" } {
+    const l = typed<{ id: string; ticket_id: string; executor: string; assignment_id: string | null; status: string; expires_ts: string; created_ts: string }>(
+      this.db.prepare("SELECT * FROM exec_leases WHERE id=?"), leaseId);
+    if (!l || l.status !== "active" || l.expires_ts <= now()) {
+      this.emit("exec.late_report", `ticket:${l?.ticket_id ?? "unknown"}`, { lease: leaseId, reason: l ? l.status : "unknown_lease" });
+      return { ok: false, rejected: "late" };
+    }
+    this.db.prepare("UPDATE exec_leases SET status='consumed' WHERE id=?").run(leaseId);
+    if (l.assignment_id) {
+      this.finishAssignment(l.assignment_id, ok, {
+        result: data.result,
+        error: data.error,
+        tokensIn: data.usage?.tokens_in ?? 0,
+        tokensOut: data.usage?.tokens_out ?? 0,
+        cost: data.usage?.cost ?? 0,
+      });
+    }
+    const t = this.getTicket(l.ticket_id);
+    if (data.usage) {
+      this.recordLedger({
+        gw_request_id: leaseId, ts: now(), user: t?.user ?? null, channel: "exec", purpose: "exec.external",
+        ticket: l.ticket_id, assignment: l.assignment_id, provider: l.executor, model_id: null, model_class: null,
+        tokens_in: data.usage.tokens_in ?? 0, tokens_out: data.usage.tokens_out ?? 0, cache_read: 0, reasoning: 0,
+        transport: "external", status: ok ? "ok" : "error",
+        latency_ms: Math.max(0, Date.now() - Date.parse(l.created_ts)), http_status: null, cost: data.usage.cost ?? 0,
+        basis: "reported_external",
+      });
+    }
+    this.emit("exec.reported", `ticket:${l.ticket_id}`, { executor: l.executor, ok, basis: data.usage ? "reported_external" : "none" });
+    return { ok: true };
+  }
+
+  /** watchdog:过期租约回收(assignment 记失败、attempt++、回 queued);attempt 到顶弃单。tick 内周期跑。 */
+  recoverExecLeases(): number {
+    const due = typedAll<{ id: string; ticket_id: string; executor: string; assignment_id: string | null }>(
+      this.db.prepare("SELECT id, ticket_id, executor, assignment_id FROM exec_leases WHERE status='active' AND expires_ts<=?"), now());
+    for (const l of due) this.reclaimLease(l);
+    return due.length;
+  }
+
+  private reclaimLease(l: { id: string; ticket_id: string; executor: string; assignment_id: string | null }): void {
+    this.db.prepare("UPDATE exec_leases SET status='expired' WHERE id=?").run(l.id);
+    if (l.assignment_id) {
+      this.db.prepare("UPDATE assignment SET status='failed', ended_ts=?, error='lease expired' WHERE id=? AND status='running'")
+        .run(now(), l.assignment_id);
+    }
+    const t = this.getTicket(l.ticket_id);
+    const attempts = (t?.exec_attempts ?? 0) + 1;
+    this.db.prepare("UPDATE ticket SET exec_attempts=?, updated_ts=? WHERE id=?").run(attempts, now(), l.ticket_id);
+    if (attempts >= Engine.MAX_ATTEMPTS) {
+      this.setStage(l.ticket_id, "failed", "external executor abandoned");
+      this.emit("exec.abandoned", `ticket:${l.ticket_id}`, { attempts, executor: l.executor });
+    } else {
+      this.setStage(l.ticket_id, "queued", `lease reclaimed (attempt ${attempts})`);
+      this.emit("exec.lease_reclaimed", `ticket:${l.ticket_id}`, { lease: l.id, attempt: attempts });
+    }
+  }
+
   pendingTriggers(limit = 8): TriggerQueueRow[] {
     return typedAll<TriggerQueueRow>(
       this.db.prepare("SELECT * FROM trigger_queue WHERE status='pending' AND (next_ts IS NULL OR next_ts<=?) ORDER BY id LIMIT ?"),
@@ -408,7 +575,7 @@ export class Engine {
       : typedAll<TicketRow>(this.db.prepare("SELECT * FROM ticket ORDER BY created_ts DESC LIMIT 100"));
   }
 
-  ticketShow(ticketId: string): { ticket: TicketRow | undefined; assignments: AssignmentRow[]; timeline: { stage: Stage; ts: string; note: string | null }[]; usage: { calls: number; tokens_in: number; tokens_out: number; cache_read: number; cost: number } } {
+  ticketShow(ticketId: string): { ticket: TicketRow | undefined; assignments: AssignmentRow[]; timeline: { stage: Stage; ts: string; note: string | null }[]; usage: { calls: number; tokens_in: number; tokens_out: number; cache_read: number; cost: number }; by_basis: { basis: string; calls: number; tokens_in: number; tokens_out: number; cache_read: number; cost: number }[] } {
     const ticket = this.getTicket(ticketId);
     const assignments = typedAll<AssignmentRow>(
       this.db.prepare("SELECT * FROM assignment WHERE ticket_id=? ORDER BY created_ts"), ticketId);
@@ -418,15 +585,21 @@ export class Engine {
       this.db.prepare(`SELECT COUNT(*) AS calls, COALESCE(SUM(tokens_in),0) AS tokens_in, COALESCE(SUM(tokens_out),0) AS tokens_out,
         COALESCE(SUM(cache_read),0) AS cache_read, COALESCE(SUM(cost),0) AS cost FROM usage_ledger WHERE ticket=?`),
       ticketId) ?? { calls: 0, tokens_in: 0, tokens_out: 0, cache_read: 0, cost: 0 };
-    return { ticket, assignments, timeline, usage };
+    // 两本账分列(§32.4):汇总不得跨 basis 混算,unreported 呈现为缺列。
+    const byBasis = typedAll<{ basis: string; calls: number; tokens_in: number; tokens_out: number; cache_read: number; cost: number }>(
+      this.db.prepare(`SELECT COALESCE(basis,'settled') AS basis, COUNT(*) AS calls,
+        COALESCE(SUM(tokens_in),0) AS tokens_in, COALESCE(SUM(tokens_out),0) AS tokens_out,
+        COALESCE(SUM(cache_read),0) AS cache_read, COALESCE(SUM(cost),0) AS cost
+        FROM usage_ledger WHERE ticket=? GROUP BY 1 ORDER BY 1`), ticketId);
+    return { ticket, assignments, timeline, usage, by_basis: byBasis };
   }
 
-  usageSummary(): { user: string; channel: string; purpose: string; model_class: string | null; transport: string; calls: number; tokens_in: number; tokens_out: number; cost: number }[] {
+  usageSummary(user?: string): { user: string; channel: string; purpose: string; model_class: string | null; transport: string; basis: string; calls: number; tokens_in: number; tokens_out: number; cost: number }[] {
     return typedAll(this.db.prepare(`SELECT COALESCE(user,'(none)') AS user, COALESCE(channel,'(none)') AS channel,
-      COALESCE(purpose,'(none)') AS purpose, model_class, transport, COUNT(*) AS calls,
+      COALESCE(purpose,'(none)') AS purpose, model_class, transport, COALESCE(basis,'settled') AS basis, COUNT(*) AS calls,
       COALESCE(SUM(tokens_in),0) AS tokens_in, COALESCE(SUM(tokens_out),0) AS tokens_out,
       COALESCE(SUM(cost),0) AS cost
-      FROM usage_ledger GROUP BY 1,2,3,4,5 ORDER BY cost DESC`));
+      FROM usage_ledger ${user ? "WHERE user=?" : ""} GROUP BY 1,2,3,4,5,6 ORDER BY cost DESC`), ...(user ? [user] : []));
   }
 
   /** Stage-to-stage durations per ticket (ms) from stage_history. */

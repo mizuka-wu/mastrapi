@@ -14,6 +14,18 @@
 | stage 级耗时 | 每工单分阶段耗时 + token/成本小票 | ledger + 面板实测 |
 | 三档算力 | L0 worktree / L1 qemu VM（pi-in-VM、9p 产物、Alpine 真内核、按工单冷启动 14s 全 ready）/ L2 CF Worker（Code Mode，sync + `?async=1` 轮询） | `cf-runner-test.mjs`、DESIGN §25 |
 
+### 执行体接入（M11）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| 拉取面协议 | 中心永不主动连执行体：poll→claim→heartbeat→report 四端点；claim 单行 CAS 唯一成功者，心跳续租，410=弃做 | `exec-test.mjs` + `exec-live-test.mjs`（HTTP 活体） |
+| 能力硬闸 | 任务声明 caps（未声明=最小集 `model.local`）⊆ 执行体 caps；不足 poll 看不到、claim 409，双 fail-closed | 同上 |
+| 租约治理 | TTL + watchdog 回收：过期→requeued/`attempt++`、派遣记 `lease expired`、3 次弃单；迟到 report 409 + `exec.late_report` 留痕（旧结果不得覆盖新派发） | `exec-test.mjs` + `exec-live-test.mjs` |
+| 两本账 | `basis=settled`（网关实测）/`reported_external`（外部自报，归因照票面）分列；unreported 缺列不并 0；`show`/`usage`/面板/审计全部按 basis 呈现 | `exec-live-test.mjs` + `audit-test.mjs` |
+| 外跑活体演示 | 零依赖演示执行体：`tools/external-agent-demo.mjs`（`--cmd` 在外部机器真跑命令，缺省模拟计算；可选迟到回写自检） | `exec-live-test.mjs`（临时 MASTRAPI_HOME + 随机端口，CI 常跑） |
+
+> 边界：本次落地的是**拉取面 + 两本账 + 呈现面**。DESIGN §32.2 的 ExecRegistry 名册文件/caps 声明/健康闸/owner 授权、以及无可用执行体时自动转 `waiting_exec`，仍为设计未实现——当前 caps 在 claim 时当场校验（fail-closed），无人领的票停在 `queued` 等租约。
+
 ### 对话与渠道
 
 | 能力 | 说明 | 证据 |

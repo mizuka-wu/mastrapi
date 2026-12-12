@@ -42,6 +42,10 @@ jobs:
         run: node tools/trigger-test.mjs
       - name: webapp default channel (SSE inbound/report, exact-once, http gate)
         run: node tools/webapp-channel-test.mjs
+      - name: exec pull surface (external claim/heartbeat/lease reclaim/two ledgers)
+        run: node tools/exec-test.mjs
+      - name: external executor live demo (daemon + demo agent over HTTP)
+        run: node tools/exec-live-test.mjs
       - name: cf runner e2e (wrangler dev + CLI, local D1/R2)
         run: node tools/cf-runner-test.mjs
 

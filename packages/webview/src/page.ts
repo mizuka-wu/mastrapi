@@ -21,6 +21,7 @@ tr.trow:hover { background: #161c25; cursor: pointer; }
 .chip { display: inline-block; padding: 0 8px; border-radius: 9px; font-size: 12px; border: 1px solid; }
 .st-open, .st-queued { color: #c9a86a; border-color: #4a3f2a; }
 .st-working { color: #6ab7ff; border-color: #24466b; }
+.st-waiting_exec, .st-waiting_human { color: #d2a8ff; border-color: #453560; }
 .st-ready { color: #6fd39a; border-color: #235238; }
 .st-failed { color: #ff7b72; border-color: #5c2b2b; }
 .st-ended { color: #8b98a9; border-color: #333c48; }
@@ -70,9 +71,9 @@ a { color: #8ab4ff; }
       <th>ticket</th><th>stage</th><th>别名</th><th>用户@渠道</th><th>标题</th><th>逐段耗时</th><th class="num">in/out</th>
     </tr></thead><tbody></tbody></table>
     <div id="detail"></div>
-    <h2 style="margin-top:18px">用量汇总（user × channel × purpose × class × transport）</h2>
+    <h2 style="margin-top:18px">用量汇总（user × channel × purpose × class × transport × basis）</h2>
     <table id="usage"><thead><tr>
-      <th>user</th><th>channel</th><th>purpose</th><th>class</th><th>transport</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">cost</th>
+      <th>user</th><th>channel</th><th>purpose</th><th>class</th><th>transport</th><th>basis</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num">cost</th>
     </tr></thead><tbody></tbody></table>
     <h2 style="margin-top:18px">用量预算水位 <span class="dim">(principals.json 具名票 · hard 达顶网关拒单 429)</span></h2>
     <table id="budgets"><thead><tr>
@@ -146,7 +147,8 @@ function renderStats(s) {
   $("stats").innerHTML =
     "活跃 <b>" + s.active + "</b> 今日完成 <b>" + s.done_today + "</b> 今日失败 <b>" + s.failed +
     "</b> 调用 <b>" + s.calls + "</b> in <b>" + s.tokens_in + "</b> out <b>" + s.tokens_out +
-    "</b> cost <b>" + s.cost.toFixed(4) + "</b>";
+    "</b> cost <b>" + s.cost.toFixed(4) + "</b>" +
+    (s.cost_external > 0 ? ' <span class="dim">其中外报估算 ¥' + s.cost_external.toFixed(4) + "</span>" : "");
 }
 function renderTickets(tickets) {
   var tb = $("tickets").querySelector("tbody");
@@ -157,7 +159,7 @@ function renderTickets(tickets) {
     tr.innerHTML =
       "<td class=dim>" + esc(t.id) + "</td>" +
       '<td><span class="chip st-' + esc(t.stage) + '">' + esc(t.stage) + "</span></td>" +
-      "<td>" + esc(t.alias) + "</td>" +
+      "<td>" + esc(t.alias) + (t.exec_hint === "external" ? ' <span class="dim">external</span>' : "") + "</td>" +
       "<td>" + esc(t.user) + "@" + esc(t.channel) + "</td>" +
       "<td>" + esc(t.title) + "</td>" +
       "<td>" + stepsHtml(t.steps) + "</td>" +
@@ -173,7 +175,7 @@ function renderUsage(rows) {
     var tr = document.createElement("tr");
     tr.innerHTML =
       "<td>" + esc(r.user) + "</td><td>" + esc(r.channel) + "</td><td>" + esc(r.purpose) + "</td>" +
-      "<td>" + esc(r.model_class) + "</td><td>" + esc(r.transport) + "</td>" +
+      "<td>" + esc(r.model_class) + "</td><td>" + esc(r.transport) + "</td><td>" + esc(r.basis) + "</td>" +
       '<td class="num">' + r.calls + '</td><td class="num">' + r.tokens_in + '</td>' +
       '<td class="num">' + r.tokens_out + '</td><td class="num">' + r.cost.toFixed(4) + "</td>";
     tb.appendChild(tr);
@@ -204,6 +206,11 @@ function showDetail(id) {
       var h = "<div><b>" + esc(d.ticket.id) + "</b> [" + esc(d.ticket.stage) + "] · " +
         esc(d.ticket.user) + "@" + esc(d.ticket.channel) + " · " + esc(d.ticket.model_alias) + "/" + esc(d.ticket.env_tier) + "</div>" +
         '<div class="dim">' + esc(d.ticket.brief) + "</div>";
+      if (d.ticket.exec_hint === "external") {
+        var caps = ["model.local"];
+        try { var parsed = d.ticket.caps ? JSON.parse(d.ticket.caps) : null; if (parsed && parsed.length) caps = parsed; } catch (e) {}
+        h += '<div class="dim">external 执行体 · caps=' + esc(caps.join(",")) + " · attempts=" + esc(d.ticket.exec_attempts) + "</div>";
+      }
       // 阶段瀑布:stage_history 相邻 ts 差 = 上一阶段驻留时长
       var tl = d.timeline || [];
       var prev = null;
@@ -232,9 +239,14 @@ function showDetail(id) {
         h += "<div>assign <b>" + esc(a.id) + "</b> " + esc(a.status) + "  in=" + a.tokens_in + " out=" + a.tokens_out +
           (a.error ? ' <span style="color:#e5534b">err=' + esc(a.error) + "</span>" : "") + "</div>";
       });
-      if (d.usage) {
-        h += "<div>ledger calls=" + d.usage.calls + " in=" + d.usage.tokens_in + " out=" + d.usage.tokens_out +
-          " cache=" + d.usage.cache_read + ' <span class="dim">cost=¥' + (d.usage.cost || 0).toFixed(4) + "</span></div>";
+      if (d.by_basis && d.by_basis.length) {
+        // 两本账分列:settled=网关实测,reported_external=外部自报;无行=unreported
+        d.by_basis.forEach(function (b) {
+          h += "<div>ledger <b>" + esc(b.basis) + "</b> calls=" + b.calls + " in=" + b.tokens_in + " out=" + b.tokens_out +
+            " cache=" + b.cache_read + ' <span class="dim">cost=¥' + (b.cost || 0).toFixed(4) + "</span></div>";
+        });
+      } else {
+        h += '<div class="dim">ledger unreported（无账行——外部执行体未自报）</div>';
       }
       var q = encodeURIComponent(id);
       h += '<div style="margin-top:8px">审计包:<a href="/panel/audit?ticket=' + q + '&format=json">JSON 整包</a> · ' +
