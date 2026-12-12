@@ -594,3 +594,122 @@ DSH 语义的最后一块移植：**没人交代时它也在干活，且 ignore 
 - **L5 哨兵**：smoke.yml 守"还活着"；域事件哨兵（budget.soft、watchdog 停滞、迟到 report 被拒）在面板事件流出红行——不阻塞、但没人看会响。
 
 §9 需求表据此加一行：R12 骨架宪法 §31 ✅；其余行不变。
+
+## 32. 执行体接入：统一工具面、注册表、拉取租约、两本账（设计单 02，2026-12-12）
+
+### 32.1 统一工具面（四种实现一个签名）
+
+```
+ToolCall { tool, args, idempotency_key, ticket?, principal }
+       → { outcome: done | error | interrupted | waiting_human,
+           data?, error?, usage?, artifacts? }
+```
+
+| kind | 实现 | 幂等 | 中断语义 |
+| --- | --- | --- | --- |
+| atomic | 宿主函数（CLI 提升件） | idempotency_key 由 Effects 去重 | 已提交副作用不可撤回，只能补偿 |
+| agent | pi session（票） | ticket 即幂等单元 | abort 会话，树保留可 fork |
+| workflow | Mastra workflow steps | step 级 key | step 边界停，checkpoint 可续 |
+| human | 通知+回执 | 回执一次有效 | 不可中断，只可过期（默认 72h→升级 owner） |
+
+MCP 工具面从「恰好三个冻结」改为**受控扩展 + 登记清单**（清单落 `packages/mcp/src/tools.ts`，加件须同步本表）：
+- 已有：`wiki_search`、`submit_ticket`、`ticket_show`
+- 提升：`usage_query`（只读，scope=chat；替代 CLI 面给人用）
+- 保持私有：`repo_add` / `repo_integrate`（写面副作用，CLI/admin only）；Router 内部件
+
+### 32.2 ExecRegistry（名册不是调度器）
+
+`executors.json`：`{ id, kind: local|vm|cf|remote|human, caps: [...], owner, health_last_seen, max_parallel, cost_basis }`。能力词表封闭：`fs.read / fs.write / exec / net / git / model.remote / model.local / human`。
+
+硬闸 = 三重交集：任务声明 caps（**未声明按最小集，fail-closed**）⊆ provider.caps，且 provider healthy（last_seen < 2×心跳窗），且 owner 允许（permissions）。任一不满足 → 不派发，票转 `waiting_exec`（新 stage，见 32.5），watchdog 出 `exec.unavailable` 事件——不静默丢弃、不降级放行。
+
+### 32.3 拉取面协议（中心永不主动连执行体）
+
+| 端点 | 语义 | 失败表达 |
+| --- | --- | --- |
+| `GET /v1/exec/poll?caps=` | 返回可领任务摘要（无 assignment 或租约已过期） | 空数组=正常，无副作用 |
+| `POST /v1/exec/claim` | 单行 CAS（`BEGIN IMMEDIATE`）：抢到发 `{lease_id, expires_at}` | **409「已被占用」**（唯一成功者语义，CI 用例锁死） |
+| `POST /v1/exec/heartbeat` | `{lease_id}` 续期 +15min | 410=租约已回收，领有者必须弃做 |
+| `POST /v1/exec/report` | 回写 outcome/usage | **409=迟到**：lease_id ≠ 现行租约 → 丢弃并出 `exec.late_report` 域事件（已重新派发的票被旧结果覆盖=事故，必须留痕） |
+
+租约状态机：`issued →(heartbeat)* → expired|consumed`；回收归 watchdog：过期 → 任务 requeued、`attempt++`；attempt>3 → failed + 通知 owner。回收与 claim 在同一事务族（IMMEDIATE）内互斥。
+
+### 32.4 两本账
+
+`usage_ledger` 加 `basis` 列：`settled`（经网关实测，现状全部）| `reported_external`（report 携带的自报 usage，归因照票面、真实性标 external）。`unreported` 不落行——票终态 done 且无账行即查询期派生。
+
+呈现铁律：**任何汇总按 basis 分列，unreported 单独计数，永不并 0**。执法：hard/soft 预算只认 `settled`（可验证的钱）；仅 reported 的执行体，面板水位条加"外报估算"后缀，不做硬拦。
+
+### 32.5 waiting_human / waiting_exec
+
+stage 序列扩为 `open → queued → working → waiting_exec | waiting_human → ready | failed`。human executor 的通知走责任人现渠道 `send()`，回执=IM 回复或面板按钮 → 即 `report`。超时 72h 升级 owner（域事件 `human.timeout`）。06 排障链的反问、07 审批档全部挂这两个状态，不再各造中断机制。
+
+## 33. 身份与权限：OAuth2、统一身份表、渠道身份转换、检索期隔离（设计单 03，2026-12-12）
+
+### 33.1 认证（只做认证不做授权）
+
+- 接公司 IdP：authorization_code + PKCE，本平台**纯资源服务器**；不自建授权服务器（结论：否）。
+- `MASTRAPI_TOKEN`（机器票，principals）与 OAuth session（人票）并存，各服务一类主体；人的请求一律走 session，机器走票。票面 user 与 OAuth `sub` 映射到同一 person（见下）。
+
+### 33.2 统一身份表（identity ↔ person 多对一）
+
+```sql
+person(id, display, role)                      -- 委托人；owner 特权一人
+identity(provider, external_id, person_id,     -- provider: oauth|feishu|github|qq|panel
+         claimed_at, revoked_at)               -- (provider,external_id) 唯一
+```
+
+认领：未映射 identity 首次出现 → 降权（见 33.5）+ 面板生成一次性 code → 本人在 IM/面板输入 → 绑定 + `identity.claim` 域事件。解绑=置 `revoked_at`（不删行）+ `identity.revoke` 事件。M9 `principals.json` 的 user 字段改为 person.id（存量票零变化，映射表兜底）。
+
+### 33.3 凭据分级
+
+系统级（长期，keystore 文件 0600，供 cron/插件/长任务；票 principal 仍记发起人）与用户级（OAuth 短期 token，仅在线授权动作——如以本人身份评论 issue）严格分表存储；长任务禁止携带用户级 token（防 401 半途而废）。
+
+### 33.4 渠道契约扩展（插件无状态翻译）
+
+`api.channel = { name, send, resolveSender?(ev)→{provider, external_id}, resolveTarget?(ref)→{kind:'dm'|'group', id}, capabilities:['dm'|'group'|'media'] }`——`name`/`send` 缺失装载即失败（现状不变）。插件只做翻译，**映射关系全部归中心 identity 表**。webapp/qqbot 补 resolveSender（qqbot 的 user_openid → `qq` provider）。
+
+### 33.5 授权单点 + 隔离
+
+- 鉴权分散（票/OAuth session/IM 翻译），**授权收敛 `Policy.decide(principal, action, resource)` 一处**；三个入口只产出 principal。
+- skill/MCP：白名单为主（`permissions.allow`），黑名单仅紧急止损（临时 deny + 到期时间）。
+- 检索期隔离：`wiki_pages` 加 `acl`（JSON：person ids 或 `"public"`），检索 SQL 里 `WHERE acl='public' OR acl contains principal.person`——一份索引不做 per-person 复制；跨源=**ACL 求交**（源 ACL ∩ person 权限）。记忆按 person namespace 分文件（例外，天然分区）。
+- **输出侧隔离**：票加 `visibility: owner|public`（默认 owner）。群聊（resolveTarget.kind=group）发起的票：完整报告只回发起人私聊+面板；群内仅发一句状态摘要，除非显式 public。
+- 未映射 identity：panel 不可见、wiki 只见 public、可 submit 但票标 `principal=unclaimed:<identity>`（降权而非放行）。
+
+### 33.6 泄漏面清单（逐条配负向用例）
+
+| 出口 | 对策 | 负向用例（L2） |
+| --- | --- | --- |
+| archive 导出 | 按 person 过滤会话树 | B 导出包内无 A 的会话 |
+| `/panel/state`、`/panel/audit` | panel scope 全量；chat scope 只见本人票 | chat 票拉 audit → 403/只见本人 |
+| MCP `wiki_search` | acl 谓词进检索 SQL | A 私有页不出现在 B 结果 |
+| Router 上下文注入 | 只注入 principal 本人票与本人记忆 namespace | A 的票标题不进 B 的 Router prompt |
+| L3 回归集快照 | 脱敏后才允许进 git（含输出脱敏） | 快照 grep 无 principal 明文 |
+| 趋势/水位聚合 | 跨 user 聚合=panel scope only | chat scope 拉 trend → 403 |
+| IM send | 输出侧隔离规则（33.5） | 群聊票产物不出现在群消息 |
+
+## 34. 外部对接：magpie 资源分发边界、issue 双向同步（设计单 04，2026-12-12）
+
+### 34.1 magpie 插件三件事与职责分界
+
+magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json alias 段）② 落 skills ③ 合并 MCP 配置（**合并非覆盖**：按 name 键 upsert，未知条目保留）。mastrapi 管「**谁能用**」（permissions/policy，不进 magpie 配置面）。
+
+**skills 目录归属（裁定）**：mastrapi 独占写入；自进化改文件用**写新文件+rename**（硬链接必断，不做原地写）——因此 magpie 侧不得硬链接引用可变 skills，改经 MCP 查询或只读快照目录（下发时 copy，mastrapi 改写后由插件重新下发）。真相源=mastrapi 仓（ADR-05 私有 registry），magpie 永远是从属副本。
+
+### 34.2 模型出口拓扑（两档=两份配置）
+
+个人档 `mastrapi → magpie → 各家`，企业档 `mastrapi → 公司 AI Gateway → 各家`。差异只在 gw.json alias 的 base/headers，**代码零判断**；magpie 不做公共资源托管（单机网关定位不变）。
+
+### 34.3 对账与缓存风险
+
+- 对账对象=公司网关积分（结算层），ledger 为事实层：日 cron 出 diff 报表（per user×day），|diff|<阈值(默认 2%) 忽略只留痕，超阈出 `recon.diff` 域事件。裁定 A 语义不变（ledger 是审计基准）。
+- **缓存风险验证（一次性专项）**：同一带缓存 provider 双路（直连 vs 经网关）各发同前缀请求 ≥5 次，比对 `cache_read` 列——命中率跌零即网关改写请求体（注入 system/字段归一化），要求上游透传或换出口。`cache_read` 已在 ledger，脚本即可判。
+
+### 34.4 issue 双向同步（真相源=外部，mastrapi 是消费者+回写者）
+
+字段映射（GitHub 例）：`issue.number↔ticket.mirror_id`、`title↔brief`、`labels↔tags`、`assignee↔principal`、`closed↔ready/failed`。
+
+防回声三层：① 入队 origin 标记——webhook 处理时若 `sender == 本系统 bot 账号` 直接 ignore（计 trigger ignore 数）；② origin 字段落 `trigger_events.origin='mirror:<source>:<msg_id>'` + **24h 去重窗**（trigger_queue key=`mirror:<repo>#<number>`，同 key 窗内不重复派生）；③ 回写统一带 bot 签名。
+
+冲突优先级（固定表）：内部 `working/waiting_*` > 外部改状态（外部改记 `mirror.conflict` 事件，人裁）；内部 `ready/failed` 时外部 reopen → 重开新票不复活旧票；字段类（标题/标签）外部恒赢（本系统只读镜像）。同事项双来源（人+mirror）：**不归并 ticket**，票间 `link` 关联——执行单元唯一性优先于视图美观。回写失败重试**复用 Effects**：dedup key=`mirror:<repo>#<number>:<field>:<value_hash>`，天然幂等不重复生效。
