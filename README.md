@@ -88,6 +88,7 @@ node packages/cli/src/main.ts usage          # user×channel×purpose×class×tr
 - [x] **M9 自控（多人前提）**：`principals.json` 具名票（token→已验证 user + scope panel/chat/admin + 日预算）；归因以票面为准（自报作废）；hard 预算网关预检 429、soft 越线每日一条域事件；面板预算水位。`MASTRAPI_TOKEN` 共享票=legacy 零变化；验收 `tools/quota-test.mjs`
 - [x] **M10 面板二期**：审计包导出 `/panel/audit?ticket=`（JSON 整包 / JSONL 一行一记录：票+派遣+阶段时间线+账+域事件全记录）；票详情阶段耗时瀑布条；近 7 日 user×日 成本趋势格；验收 `tools/audit-test.mjs`
 - [x] **M11 执行体接入（拉取面 + 两本账 + 活体演示）**：`submit --exec external --caps a,b` 不预建 assignment、不启本机 pi worker，外部执行体经 `GET /v1/exec/poll` → `POST /v1/exec/claim|heartbeat|report` 自领（中心永不主动连执行体）；能力未声明按最小集 fail-closed，claim 单行 CAS 唯一，租约过期 watchdog 回收 `attempt++`（3 次弃单），迟到 report 409 + `exec.late_report` 留痕；自报账 `basis=reported_external` 与网关实测 `settled` 分列（`show`/`usage`/面板/审计，unreported 单列不并 0）。演示执行体 `tools/external-agent-demo.mjs`；验收 `tools/exec-test.mjs`（engine 状态机）+ `tools/exec-live-test.mjs`（真 daemon + 外部执行体进程走 HTTP 全链，CI）
+- [x] **M12 排障链 P0（设计单 06）**：`decideNext` 宿主纯函数判四停止条件（预算≥顶/收口完成/置信转人/继续），`triage decide` CLI 的 calls/tokens 取台账权威值不信模型自报；票级硬顶 `--max-calls/--max-tokens` 网关预检 429（与 M9 同位）；`report_json` 证据链铁律（无 evidence 的 claim 写库处机械降级进 pending+`triage.demoted`）；人回合反问必须给候选、回执∈候选、超时 assumed、面板候选按钮。验收 `tools/triage-test.mjs`
 - [ ] **M3c+** 更多渠道（Telegram 按裁定暂缓）、R2→沙箱输入面（暂无消费者）、面板端小模型（选配）、观察源插件按需拼装（群聊监控/CI 回调→trigger）、ModelQueue 优先级（交互抢占后台）——pi-in-VM 已随 L1 实现（VM 内即完整 pi agent）
 
 ## License

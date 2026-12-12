@@ -802,3 +802,15 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **解锁在 poll 时**：任何能力足够的 poll（含未登记 ad-hoc 执行体）把 `waiting_exec` 拉回 `queued` + `exec.resumed`——名册是名册不是白名单，与「中心不主动连通执行体」的 pull 模型一致。
 - **claim 三道新闸**（全部 409 fail-closed）：`disabled`（enabled:false）/ `busy`（active 租约数 ≥ max_parallel）/ 原 caps·taken·stage 不变；claim/poll 写 `exec_health`（last_seen，健康降级窗留待运营数据定）。
 - 验收并入 `tools/exec-test.mjs` §7（waiting_exec 进/出、unavailable/resumed 事件各恰一条、busy、disabled、健康落行）；样例 `executors.example.json`。
+
+## 39. M12 排障链 P0：宿主裁决、证据链铁律、票级硬顶、人回合（2026-12-12 落地）
+
+设计单 06 的实现收口。**判定者不是模型**是本节的全部要义。
+
+- **`decideNext` 纯函数**（`packages/core/src/triage.ts`）：四停止条件按优先级 预算≥顶 → 收口完成 → 置信<阈值转人 → 继续。`confidence = 0.6×症状覆盖 + 0.4×排他完成`（确定性加权，非自评）。经 `mastrapi triage decide` 暴露给 worker——**calls/tokens 一律取台账权威值**，模型自报不参与判定。
+- **票级硬顶**：`submit --max-calls/--max-tokens` → 网关转发前预检（chat.ts，与 M9 人级预算同一位置），达顶拒下一笔 429。`ticketUsage` 按票聚合（settled+外报都算，花掉的钱就是钱）。
+- **证据链铁律在写库处执行**：`reportJsonSet` → `sanitizeReport` 机械降级——evidence 必须 `type+ref` 齐备才进 findings，否则挪进 `pending_hypotheses` 并出 `triage.demoted` 事件。排障票报告非 JSON → `triage.report_unstructured` 留痕，不硬凑。
+- **人回合 `askHuman/replyHuman`**：反问**必须给候选**（空候选装载即拒，对应设计单「不做开放式追问」）；回执必须 ∈ 候选；`deadline`（默认 72h）超时按默认选项继续并标 `assumed`（tick 周期回收，`human.timeout` 事件）。堆栈存 `ticket.human`（多轮反问的完整问答史，审计可查）。面板票详情渲染问答+候选按钮（cookie 鉴权直接回执）。
+- **worker 契约**：`workerPrompt(kind=triage)` 注入四段契约（回路+decide 命令/报告 JSON schema/降级规则/反问命令），运行形态仍是单 pi 会话——**workflow 语义在宿主契约与执法，不在编排层**。
+- **命名债（挂账）**：router 包既有 `Triage` 类=trigger 两级过滤（M8 命名），与本单排障撞词——待改名 `TriggerFilter`，本单产物统一用 `triage.ts/decideNext/排障` 语境。
+- 验收 `tools/triage-test.mjs`（CI）：L1 全分支+单调性、L2 网关 429（含拒因文案）、降级留痕恰一条、反问三拒一发（候选外/空候选/合法）、超时 assumed、CLI 台账权威计数。

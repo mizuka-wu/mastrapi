@@ -211,6 +211,37 @@ function showDetail(id) {
         try { var parsed = d.ticket.caps ? JSON.parse(d.ticket.caps) : null; if (parsed && parsed.length) caps = parsed; } catch (e) {}
         h += '<div class="dim">external 执行体 · caps=' + esc(caps.join(",")) + " · attempts=" + esc(d.ticket.exec_attempts) + "</div>";
       }
+      if (d.ticket.kind === "triage") {
+        // 人回合:开放中的反问给按钮,必答;超时自动按默认(assumed 标注)。
+        if (d.ticket.human) {
+          try {
+            JSON.parse(d.ticket.human).forEach(function (hh, i) {
+              if (hh.answer) {
+                h += '<div style="color:#d2a8ff">human#' + (i + 1) + " " + esc(hh.question) + " → <b>" + esc(hh.answer) + (hh.assumed ? "(assumed)" : "") + "</b></div>";
+              } else {
+                h += '<div style="color:#d2a8ff">待答 ' + esc(hh.question) + " " +
+                  hh.options.map(function (op) {
+                    return '<button class="rep" data-op="' + esc(op) + '">用 ' + esc(op) + "</button>";
+                  }).join(" ") + ' <span class="dim">(超时默认 ' + esc(hh["default"]) + ")</span></div>";
+              }
+            });
+          } catch (e) {}
+        }
+        // 证据链:findings 必挂证据(宿主已机械降级),pending 显式列出缺什么。
+        if (d.ticket.report_json) {
+          try {
+            var r = JSON.parse(d.ticket.report_json);
+            h += '<div class="dim">证据链 findings=' + ((r.findings || []).length) + " pending=" + ((r.pending_hypotheses || []).length) + " assumed=" + (r.assumed === true) + "</div>";
+            (r.findings || []).forEach(function (f) {
+              h += "<div>✔ " + esc(f.claim) + ' <span class="dim">' +
+                (f.evidence || []).map(function (e) { return esc(e.type + ":" + e.ref); }).join(" · ") + "</span></div>";
+            });
+            (r.pending_hypotheses || []).forEach(function (f) {
+              h += '<div style="color:#c9a86a">? ' + esc(f.claim) + ' <span class="dim">' + esc(f.missing || "") + "</span></div>";
+            });
+          } catch (e) {}
+        }
+      }
       // 阶段瀑布:stage_history 相邻 ts 差 = 上一阶段驻留时长
       var tl = d.timeline || [];
       var prev = null;
@@ -256,6 +287,15 @@ function showDetail(id) {
       var el = $("detail");
       el.style.display = "block";
       el.innerHTML = h;
+      el.querySelectorAll("button.rep").forEach(function (b) {
+        b.onclick = function () {
+          fetch("/v1/triage/reply", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ ticket_id: id, choice: b.getAttribute("data-op") }),
+          }).then(function () { refresh(); showDetail(id); });
+        };
+      });
     });
 }
 function renderTriggers(rows) {

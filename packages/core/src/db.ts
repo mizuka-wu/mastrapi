@@ -79,6 +79,14 @@ export function migrate(db: DatabaseSync): void {
     db.exec("ALTER TABLE ticket ADD COLUMN caps TEXT");
     db.exec("ALTER TABLE ticket ADD COLUMN exec_attempts INTEGER NOT NULL DEFAULT 0");
   }
+  // M12 排障链:票种 / 票级硬顶 / 结构化报告 / 人回合堆栈。
+  if (!cols.some((c) => c.name === "kind")) {
+    db.exec("ALTER TABLE ticket ADD COLUMN kind TEXT");
+    db.exec("ALTER TABLE ticket ADD COLUMN budget_calls INTEGER");
+    db.exec("ALTER TABLE ticket ADD COLUMN budget_tokens INTEGER");
+    db.exec("ALTER TABLE ticket ADD COLUMN report_json TEXT");
+    db.exec("ALTER TABLE ticket ADD COLUMN human TEXT");
+  }
   const lcols = db.prepare("PRAGMA table_info(usage_ledger)").all() as unknown as { name: string }[];
   if (!lcols.some((c) => c.name === "basis")) {
     db.exec("ALTER TABLE usage_ledger ADD COLUMN basis TEXT NOT NULL DEFAULT 'settled'");

@@ -43,11 +43,12 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       }
       if (url.searchParams.get("format") === "jsonl") {
         const lines = [JSON.stringify({ kind: "export", exported_ts: b.exported_ts, ticket_id: ticket })];
-        lines.push(JSON.stringify({ kind: "ticket", ...b.ticket }));
-        for (const a of b.assignments) lines.push(JSON.stringify({ kind: "assignment", ...a }));
-        for (const t of b.timeline) lines.push(JSON.stringify({ kind: "stage", ...t }));
-        for (const l of b.ledger) lines.push(JSON.stringify({ kind: "ledger", ...l }));
-        for (const e of b.events) lines.push(JSON.stringify({ kind: "event", ...e }));
+        // 记录标记 kind 优先(M10 契约);票自身票种让位为 ticket_kind(M12 起 ticket.kind 有值)。
+        lines.push(JSON.stringify({ ...b.ticket, kind: "ticket", ticket_kind: b.ticket.kind ?? null }));
+        for (const a of b.assignments) lines.push(JSON.stringify({ ...a, kind: "assignment" }));
+        for (const t of b.timeline) lines.push(JSON.stringify({ ...t, kind: "stage" }));
+        for (const l of b.ledger) lines.push(JSON.stringify({ ...l, kind: "ledger" }));
+        for (const e of b.events) lines.push(JSON.stringify({ ...e, kind: "event" }));
         res.writeHead(200, {
           "content-type": "application/x-ndjson; charset=utf-8",
           "content-disposition": `attachment; filename="audit-${ticket}.jsonl"`,

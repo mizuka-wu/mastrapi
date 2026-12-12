@@ -25,7 +25,19 @@
 | 外跑活体演示 | 零依赖演示执行体：`tools/external-agent-demo.mjs`（`--cmd` 在外部机器真跑命令，缺省模拟计算；可选迟到回写自检） | `exec-live-test.mjs`（临时 MASTRAPI_HOME + 随机端口，CI 常跑） |
 | ExecRegistry 名册（M11b） | `executors.json` 热读：名册存在且无人覆盖声明能力→提交即 `waiting_exec`+`exec.unavailable`；能力够的 poll 解锁（`exec.resumed`）；`busy`（max_parallel 满）/`disabled` claim 409；poll/claim 记 `exec_health`。名册非白名单：无文件=闸门关闭走当场校验 | `exec-test.mjs` §7、`executors.example.json` |
 
-> 边界（2026-12-12 M11b 更新）：拉取面 + 两本账 + 呈现面 + **ExecRegistry 名册**均已落地——`executors.json` 热读（caps 覆盖判定/disabled 排除/`max_parallel` 满→claim 409 busy）、名册存在且无人覆盖声明能力时提交即转 `waiting_exec` + `exec.unavailable`，能力匹配的 poll 自动解锁（`exec.resumed`），poll/claim 记 `exec_health`。名册**不是白名单**：无名册文件时闸门关闭，ad-hoc 执行体仍按当场校验（fail-closed）通行。**剩余未实现**：owner 授权硬闸（与 permissions 统一）、健康过期降级（last_seen 超窗视为不可用）。
+### 排障链 P0（M12，设计单 06）
+
+| 能力 | 说明 | 证据 |
+| --- | --- | --- |
+| 宿主裁决 | `decideNext` 纯函数判四停止条件（预算≥顶/收口完成/置信<阈值转人/继续）；`triage decide` CLI 暴露给 worker，**calls/tokens 取台账权威值不信模型自报** | `triage-test.mjs` L1 全分支+单调性 |
+| 票级硬顶 | `submit --max-calls/--max-tokens`；网关转发前预检（与 M9 人级预算同位），达顶拒下一笔 429；票面账 settled+外报全计入 | `triage-test.mjs`（真 gw 桩 429） |
+| 证据链铁律 | 报告=结构化 `report_json`；evidence 须 `type+ref` 齐备才进 findings，无证据 claim 写库处机械降级进 pending + `triage.demoted` 留痕；非 JSON 报告 `triage.report_unstructured` | 同上 |
+| 人回合 | 反问必须给候选（空候选拒装载=不做开放式追问）、回执∈候选、超时按默认继续标 `assumed`（72h 默认，tick 回收）；面板票详情问答+候选按钮 | `triage-test.mjs` + 活体 ask/reply |
+| worker 契约 | `kind=triage` 票的 prompt 注入四段排障契约（回路/报告 schema/降级/反问），运行形态仍单 pi 会话——workflow 语义在宿主执法不在编排 | `workerPrompt` + 活体 |
+
+> 排障链边界（M12）：机制面已齐，**剩余是数据与运营**——L3 回归集需 ≥2 周真实故障票做基线（设计单要求的 10–20 条历史故障）；反问超 2 次的票内计数由 worker 自律+`triage.decide` 台账侧可稽核，硬拦在 02 终态硬闸；「要不要继续」的 Router 路由决策（人回执后派给谁）复用 02 派发面，未单做。
+
+> 拉取面边界（M11b，2026-12-12）：拉取面 + 两本账 + 呈现面 + **ExecRegistry 名册**均已落地——`executors.json` 热读（caps 覆盖判定/disabled 排除/`max_parallel` 满→claim 409 busy）、名册存在且无人覆盖声明能力时提交即转 `waiting_exec` + `exec.unavailable`，能力匹配的 poll 自动解锁（`exec.resumed`），poll/claim 记 `exec_health`。名册**不是白名单**：无名册文件时闸门关闭，ad-hoc 执行体仍按当场校验（fail-closed）通行。**剩余未实现**：owner 授权硬闸（与 permissions 统一）、健康过期降级（last_seen 超窗视为不可用）。
 
 ### 对话与渠道
 

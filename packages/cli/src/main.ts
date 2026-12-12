@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Engine, principalOf, type TicketRow } from "@mastrapi/core";
+import { Engine, decideNext, principalOf, type TicketRow } from "@mastrapi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type PrincipalDef } from "@mastrapi/modelgw";
 import { Supervisor, materializeAgentDir } from "@mastrapi/kernel";
 import { mountPanel } from "@mastrapi/webview";
@@ -26,13 +26,29 @@ function gwFilePort(): number | null {
   return existsSync(gwPath) ? readGwPort() : null;
 }
 
-function workerPrompt(brief: string, ticketId: string): string {
-  return `You are a mastrapi worker for ticket ${ticketId}.
+function workerPrompt(brief: string, ticketId: string, kind?: string | null): string {
+  const base = `You are a mastrapi worker for ticket ${ticketId}.
 
 Task:
 ${brief}
 
 Complete the task autonomously in the current directory. When done, reply with a final report: what was done, which files changed, how you verified it.`;
+  if (kind !== "triage") return base;
+  return base + `
+
+【排障契约(本票是排障票,收口按此铁律)】
+1. 回路:提假设 → 取证据(日志行号/代码文件:行号/查询结果) → 评估;每轮先问宿主再继续:
+   \`bin/mastrapi triage decide --ticket ${ticketId} --json '{"symptoms_total":N,"symptoms_covered":N,"retained":N,"excluded":N,"excluded_evidenced":N}'\`
+   返回 continue|conclude|escalate(宿主裁决,必须遵守;calls/tokens 以台账为准,票级硬顶由网关强制超限 429)。
+2. 最终回复=单个 JSON 对象(不要任何周围文字):
+   {"symptoms":[{"text":"症状","evidence":["log:文件:起-止行"]}],
+    "findings":[{"claim":"结论","status":"confirmed","evidence":[{"type":"log|code|query","ref":"文件:行 或 tpl:<模板id>","quote":"原文摘句"}]}],
+    "pending_hypotheses":[{"claim":"待验证假设","missing":"缺什么证据"}],
+    "excluded":N,"retained":N,"assumed":false}
+3. 没有证据的结论只能进 pending_hypotheses——宿主落库前会把无证据 claim 机械降级,写在 findings 里也会被降级并留痕。
+4. 信息不足允许反问(最多 2 次,必须给候选):
+   \`bin/mastrapi triage ask --ticket ${ticketId} --question "..." --options "候选A,候选B" --default "候选A"\`
+   人选默认或超时按默认继续并在报告标 assumed=true。`;
 }
 
 function readReqBody(req: IncomingMessage): Promise<Buffer> {
@@ -103,6 +119,9 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       envTier: raw.envTier === "l1" ? "l1" : undefined, repo: str(raw.repo),
       execHint: raw.execHint === "external" ? "external" : undefined,
       caps: Array.isArray(raw.caps) ? raw.caps.map(String) : undefined,
+      kind: raw.kind === "triage" ? "triage" : undefined,
+      maxCalls: typeof raw.maxCalls === "number" && raw.maxCalls > 0 ? raw.maxCalls : undefined,
+      maxTokens: typeof raw.maxTokens === "number" && raw.maxTokens > 0 ? raw.maxTokens : undefined,
     });
     sendJson(res, 201, { ok: true, ...r });
     return true;
@@ -188,6 +207,36 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
       if (q) user = q;
     }
     sendJson(res, 200, { rows: engine.usageSummary(user ?? undefined) });
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/triage/ask") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const options = Array.isArray(raw.options) ? raw.options.map(String) : [];
+    const r = engine.askHuman(String(raw.ticket_id ?? ""), {
+      question: typeof raw.question === "string" ? raw.question : "",
+      options,
+      defaultOption: typeof raw.default_option === "string" ? raw.default_option : undefined,
+      deadlineHours: typeof raw.deadline_hours === "number" ? raw.deadline_hours : undefined,
+    });
+    sendJson(res, r.ok ? 200 : 400, r);
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/triage/reply") {
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const r = engine.replyHuman(String(raw.ticket_id ?? ""), String(raw.choice ?? ""));
+    sendJson(res, r.ok ? 200 : 400, r);
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/admin/tickets") {
@@ -298,7 +347,7 @@ async function cmdStart(): Promise<void> {
       user: ticket.user,
       channel: ticket.channel,
       alias: ticket.model_alias,
-      prompt: workerPrompt(ticket.brief, ticket.id),
+      prompt: workerPrompt(ticket.brief, ticket.id, ticket.kind),
       timeoutMs,
       envTier: ticket.env_tier === "l1" ? "l1" : "l0",
       repo: ticket.repo ?? undefined,
@@ -327,6 +376,7 @@ async function cmdStart(): Promise<void> {
       }
     },
     dayCost: (u) => engine.dayCost(u),
+    ticketOverBudget: (t) => engine.ticketOverBudget(t),
     auth: makeAuthGate(process.env.MASTRAPI_TOKEN, principals),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
@@ -411,7 +461,7 @@ async function cmdSubmit(text: string, flags: Record<string, string>): Promise<v
   const res = await fetch(`http://127.0.0.1:${port}/v1/admin/submit`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" ? "external" : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined }),
+    body: JSON.stringify({ text, user: flags.user, channel: flags.channel, alias: flags.alias, repo: flags.repo, envTier: flags.sandbox ? "l1" : undefined, execHint: flags.exec === "external" ? "external" : undefined, caps: flags.caps ? flags.caps.split(",").map((s) => s.trim()).filter(Boolean) : undefined, kind: flags.triage ? "triage" : undefined, maxCalls: flags["max-calls"] ? Number(flags["max-calls"]) : undefined, maxTokens: flags["max-tokens"] ? Number(flags["max-tokens"]) : undefined }),
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
@@ -651,6 +701,22 @@ function cmdShow(id: string): void {
     }
     console.log(`exec     external   caps=${caps.join(",")}   attempts=${t.exec_attempts}`);
   }
+  if (t.kind === "triage") {
+    console.log(`kind     triage   budget calls=${t.budget_calls ?? "-"} tokens=${t.budget_tokens ?? "-"}`);
+    if (t.human) {
+      try {
+        for (const [i, h] of ((JSON.parse(t.human) as { question: string; answer: string | null; assumed?: boolean; options: string[] }[])).entries()) {
+          console.log(`human#${i + 1}  ${h.answer ? `→ ${h.answer}${h.assumed ? "(assumed)" : ""}` : `待答: ${h.question}`}`);
+        }
+      } catch { /* 坏堆栈不展示 */ }
+    }
+    if (t.report_json) {
+      try {
+        const r = JSON.parse(t.report_json) as { findings?: unknown[]; pending_hypotheses?: unknown[]; assumed?: boolean };
+        console.log(`report   findings=${r.findings?.length ?? 0} pending=${r.pending_hypotheses?.length ?? 0} assumed=${r.assumed === true}`);
+      } catch { console.log("report   (report_json 已存但不可解析)"); }
+    }
+  }
   console.log("timeline");
   let prev: number | undefined;
   for (const s of v.timeline) {
@@ -688,6 +754,66 @@ function cmdUsage(): void {
     console.log(`  ${d.ticket_id}  ${d.stage.padEnd(7)} +${fmtMs(d.ms)}`);
   }
   engine.db.close();
+}
+
+function cmdTriage(args: string[], flags: Record<string, string>): void {
+  const sub = args[0] ?? "";
+  if (sub === "decide") {
+    const engine = new Engine(stateDir);
+    const ticket = engine.getTicket(flags.ticket ?? args[1] ?? "");
+    if (!ticket) {
+      console.error("无此票(宿主裁决需读票面预算与台账)");
+      engine.db.close();
+      process.exitCode = 1;
+      return;
+    }
+    let state: Record<string, number> = {};
+    try {
+      state = JSON.parse(flags.json ?? "{}") as Record<string, number>;
+    } catch {
+      console.error("--json 需为对象");
+      engine.db.close();
+      process.exitCode = 1;
+      return;
+    }
+    const usage = engine.ticketUsage(ticket.id);
+    const decision = decideNext(
+      {
+        symptoms_total: state.symptoms_total ?? 0,
+        symptoms_covered: state.symptoms_covered ?? 0,
+        retained: state.retained ?? 0,
+        excluded: state.excluded ?? 0,
+        excluded_evidenced: state.excluded_evidenced ?? 0,
+        calls: usage.calls,
+        tokens: usage.tokens,
+      },
+      { max_calls: ticket.budget_calls ?? 60, max_tokens: ticket.budget_tokens ?? 400_000 },
+    );
+    console.log(JSON.stringify({ ...decision, used: usage, budget: { calls: ticket.budget_calls ?? 60, tokens: ticket.budget_tokens ?? 400_000 } }));
+    engine.db.close();
+    return;
+  }
+  if (sub === "ask" || sub === "reply") {
+    const port = gwFilePort() ?? readGwPort();
+    const token = process.env.MASTRAPI_TOKEN ?? "";
+    const body = sub === "ask"
+      ? { ticket_id: flags.ticket, question: flags.question, options: (flags.options ?? "").split(",").map((s) => s.trim()).filter(Boolean), default_option: flags.default }
+      : { ticket_id: flags.ticket, choice: flags.choice };
+    void fetch(`http://127.0.0.1:${port}/v1/triage/${sub}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    }).then(async (r) => {
+      console.log(JSON.stringify(await r.json()));
+      if (!r.ok) process.exitCode = 1;
+    }).catch((e: unknown) => {
+      console.error("daemon 不可达:", String(e));
+      process.exitCode = 1;
+    });
+    return;
+  }
+  console.error("usage: mastrapi triage decide --ticket <id> --json '<state>' | ask --ticket <id> --question q --options a,b [--default a] | reply --ticket <id> --choice x");
+  process.exitCode = 1;
 }
 
 function cmdStop(): void {
@@ -734,6 +860,9 @@ switch (cmd) {
     break;
   case "trigger":
     await cmdTrigger(positional, flags);
+    break;
+  case "triage":
+    cmdTriage(positional, flags);
     break;
   case "ls":
     cmdLs(flags.stage);

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { openDb } from "./db.ts";
 import { WikiIndex } from "./wiki.ts";
+import { sanitizeReport } from "./triage.ts";
 
 export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended";
 
@@ -19,6 +20,11 @@ export interface SubmitInput {
   execHint?: "external";
   /** 任务声明能力(§32 封闭词表);缺省=最小集 fail-closed。 */
   caps?: string[];
+  /** 票种:triage=排障链(证据链报告契约+宿主裁决可用)。 */
+  kind?: "triage";
+  /** 票级硬顶(M12):网关预检执法,超限 429——不能只靠模型自觉收口。 */
+  maxCalls?: number;
+  maxTokens?: number;
 }
 
 export interface LedgerRecord {
@@ -63,6 +69,11 @@ export interface TicketRow {
   exec_hint: string | null;
   caps: string | null;
   exec_attempts: number;
+  kind: string | null;
+  budget_calls: number | null;
+  budget_tokens: number | null;
+  report_json: string | null;
+  human: string | null;
 }
 
 export interface AssignmentRow {
@@ -195,10 +206,11 @@ export class Engine {
     try {
       this.db.prepare("INSERT INTO trigger_msg(id,ts,source,channel,sender,text) VALUES(?,?,?,?,?,?)")
         .run(triggerId, now(), channel, channel, user, input.text);
-      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      this.db.prepare(`INSERT INTO ticket(id,created_ts,updated_ts,stage,title,brief,user,channel,origin_trigger,model_alias,env_tier,repo,exec_hint,caps,kind,budget_calls,budget_tokens)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(ticketId, now(), now(), "open", title, input.text, user, channel, triggerId, alias, input.envTier ?? "l0",
-          input.repo ?? null, external ? "external" : null, input.caps?.length ? JSON.stringify(input.caps) : null);
+          input.repo ?? null, external ? "external" : null, input.caps?.length ? JSON.stringify(input.caps) : null,
+          input.kind ?? null, input.maxCalls ?? null, input.maxTokens ?? null);
       this.db.prepare("INSERT INTO stage_history(ticket_id,stage,ts,note) VALUES(?,?,?,?)").run(ticketId, "open", now(), null);
       if (!external) {
         this.db.prepare("INSERT INTO assignment(id,ticket_id,created_ts,status) VALUES(?,?,?,?)").run(assignmentId, ticketId, now(), "pending");
@@ -260,6 +272,14 @@ export class Engine {
     if (ok) {
       this.db.prepare("UPDATE ticket SET report=?, updated_ts=? WHERE id=?").run(data.result ?? "", now(), a.ticket_id);
       this.setStage(a.ticket_id, "ready");
+      if (this.getTicket(a.ticket_id)?.kind === "triage" && data.result) {
+        // 排障票:报告必须过证据链铁律。解析不了=不结构化,留痕不入库。
+        try {
+          this.reportJsonSet(a.ticket_id, JSON.parse(data.result));
+        } catch {
+          this.emit("triage.report_unstructured", `ticket:${a.ticket_id}`, {});
+        }
+      }
       this.db.prepare("INSERT INTO effects(kind,payload,status,next_ts) VALUES(?,?,?,?)")
         .run("deliver_report", JSON.stringify({ ticketId: a.ticket_id, assignmentId }), "pending", now());
     } else {
@@ -303,6 +323,7 @@ export class Engine {
 
   tick(): void {
     this.recoverExecLeases();
+    this.recoverHumanTimeouts();
     const due = typedAll<EffectRow>(
       this.db.prepare("SELECT id,kind,payload,attempts FROM effects WHERE status='pending' AND next_ts<=? ORDER BY id LIMIT 8"),
       now(),
@@ -626,6 +647,102 @@ export class Engine {
       if (stall >= stallMs) out.push({ id: a.id, ticket_id: a.ticket_id, title: a.title, started_ts: a.started_ts ?? "", progress_ts: new Date(prog).toISOString(), stall_ms: stall });
     }
     return out;
+  }
+
+  // ------- 排障链(M12:report_json 铁律 / 票级硬顶 / 人回合,§36) -------
+
+  /** 结构化报告落库:无证据 claim 由 sanitizeReport 降级进 pending(宿主铁律)。 */
+  reportJsonSet(ticketId: string, raw: unknown): { ok: boolean; demoted: number; error?: string } {
+    const t = this.getTicket(ticketId);
+    if (!t) return { ok: false, demoted: 0, error: "no ticket" };
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, demoted: 0, error: "report must be an object" };
+    const { clean, demoted } = sanitizeReport(raw as Record<string, unknown>);
+    this.db.prepare("UPDATE ticket SET report_json=?, updated_ts=? WHERE id=?").run(JSON.stringify(clean), now(), ticketId);
+    if (demoted > 0) this.emit("triage.demoted", `ticket:${ticketId}`, { demoted });
+    return { ok: true, demoted };
+  }
+
+  /** 票级硬顶=达顶即拒下一笔(M9 同款语义):超限返回拒因,未超 null。票面账(settled+外报)全计入。 */
+  ticketOverBudget(ticketId: string): string | null {
+    const t = this.getTicket(ticketId);
+    if (!t || (t.budget_calls === null && t.budget_tokens === null)) return null;
+    const { calls, tokens } = this.ticketUsage(ticketId);
+    if (t.budget_calls !== null && calls >= t.budget_calls) return `票级调用上限耗尽:${calls} ≥ ${t.budget_calls}`;
+    if (t.budget_tokens !== null && tokens >= t.budget_tokens) return `票级 token 上限耗尽:${tokens} ≥ ${t.budget_tokens}`;
+    return null;
+  }
+
+  /** 本票台账权威计数(宿主裁决用:calls/tokens 不信任模型自报)。 */
+  ticketUsage(ticketId: string): { calls: number; tokens: number } {
+    const agg = typed<{ calls: number; tokens: number }>(
+      this.db.prepare("SELECT COUNT(*) AS calls, COALESCE(SUM(COALESCE(tokens_in,0)+COALESCE(tokens_out,0)),0) AS tokens FROM usage_ledger WHERE ticket=?"), ticketId);
+    return { calls: agg?.calls ?? 0, tokens: agg?.tokens ?? 0 };
+  }
+
+  /** 人回合(§32.5):反问必须给候选(开放式追问装载即拒),默认=首个候选,超时 assumed。 */
+  askHuman(ticketId: string, q: { question: string; options: string[]; defaultOption?: string; deadlineHours?: number }): { ok: boolean; error?: string } {
+    const t = this.getTicket(ticketId);
+    if (!t) return { ok: false, error: "no ticket" };
+    const options = q.options.slice(0, 6).map(String);
+    if (options.length === 0) return { ok: false, error: "必须给候选选项(不做开放式追问)" };
+    const stack = this.humanStack(t);
+    stack.push({
+      question: q.question.slice(0, 500), options,
+      default: options.includes(q.defaultOption ?? "") ? q.defaultOption! : options[0]!,
+      asked_ts: now(), deadline_ts: new Date(Date.now() + (q.deadlineHours ?? 72) * 3_600_000).toISOString(), answer: null,
+    });
+    this.db.prepare("UPDATE ticket SET human=?, updated_ts=? WHERE id=?").run(JSON.stringify(stack), now(), ticketId);
+    this.setStage(ticketId, "waiting_human", q.question.slice(0, 80));
+    this.emit("human.requested", `ticket:${ticketId}`, { options: options.length, seq: stack.length });
+    return { ok: true };
+  }
+
+  replyHuman(ticketId: string, choice: string): { ok: boolean; error?: string } {
+    const t = this.getTicket(ticketId);
+    if (!t) return { ok: false, error: "no ticket" };
+    const stack = this.humanStack(t);
+    let open = -1;
+    for (let i = stack.length - 1; i >= 0; i--) if (stack[i].answer === null) { open = i; break; }
+    if (open < 0) return { ok: false, error: "无待答人回合" };
+    const item = stack[open]!;
+    if (!item.options.includes(choice)) return { ok: false, error: "choice 必须是给出的候选之一" };
+    item.answer = choice;
+    item.answer_ts = now();
+    this.db.prepare("UPDATE ticket SET human=?, updated_ts=? WHERE id=?").run(JSON.stringify(stack), now(), ticketId);
+    this.setStage(ticketId, "working", `human: ${choice}`);
+    this.emit("human.answered", `ticket:${ticketId}`, { choice, seq: open + 1 });
+    return { ok: true };
+  }
+
+  private humanStack(t: TicketRow): { question: string; options: string[]; default: string; asked_ts: string; deadline_ts: string; answer: string | null; answer_ts?: string; assumed?: boolean }[] {
+    if (!t.human) return [];
+    try {
+      const a: unknown = JSON.parse(t.human);
+      return Array.isArray(a) ? a as ReturnType<Engine["humanStack"]> : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** 超时人回合:按默认选项继续并标 assumed,不死等(§36 反问超限同款语义)。tick 周期调用。 */
+  recoverHumanTimeouts(): number {
+    const due = typedAll<TicketRow>(this.db.prepare("SELECT * FROM ticket WHERE stage='waiting_human'"));
+    let n = 0;
+    for (const t of due) {
+      const stack = this.humanStack(t);
+      let open = -1;
+      for (let i = stack.length - 1; i >= 0; i--) if (stack[i].answer === null) { open = i; break; }
+      if (open < 0 || stack[open]!.deadline_ts > now()) continue;
+      const item = stack[open]!;
+      item.answer = item.default;
+      item.assumed = true;
+      item.answer_ts = now();
+      this.db.prepare("UPDATE ticket SET human=?, updated_ts=? WHERE id=?").run(JSON.stringify(stack), now(), t.id);
+      this.setStage(t.id, "working", "human timeout → 默认选项(assumed)");
+      this.emit("human.timeout", `ticket:${t.id}`, { choice: item.answer, seq: open + 1 });
+      n++;
+    }
+    return n;
   }
 
   // ------- read views -------

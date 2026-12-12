@@ -20,6 +20,8 @@ export interface ChatDeps {
   recordLedger: (rec: LedgerRecord) => void;
   /** M9 执法依赖:某人今日累计成本(元)。给了才可能触发 hard 预算拒单。 */
   dayCost?: (user: string) => number;
+  /** M12 票级硬顶:传票 id,超限返回拒因(429),未超返回 null。 */
+  ticketOverBudget?: (ticket: string) => string | null;
 }
 
 const modelCache = new Map<string, LanguageModel>();
@@ -124,6 +126,11 @@ async function runChat(deps: ChatDeps, bodyBuf: Buffer, gwId: string, started: n
   if (principal?.hardCny !== undefined && deps.dayCost) {
     const used = deps.dayCost(principal.user);
     if (used >= principal.hardCny) return sendError(res, 429, `日预算耗尽:${principal.user} 已用 ${used.toFixed(4)} ≥ ${principal.hardCny} 元(本地零点重置)`);
+  }
+  // M12 票级硬顶:排障票的调用/token 上限在转发前执法(§36 停止条件③,宿主裁决非模型自觉)。
+  if (attr.ticket && deps.ticketOverBudget) {
+    const over = deps.ticketOverBudget(attr.ticket);
+    if (over) return sendError(res, 429, over);
   }
   const aliasKey = typeof body.model === "string" && deps.config.aliases[body.model] ? body.model : deps.config.default_alias;
   const alias = deps.config.aliases[aliasKey];
