@@ -1,0 +1,5 @@
+[
+  { "id": "laptop-a", "kind": "remote", "owner": "wuyiwei", "caps": ["model.local", "fs.read", "fs.write", "git"] },
+  { "id": "cloud-sandbox", "kind": "cf", "caps": ["net", "model.remote"], "max_parallel": 2 },
+  { "id": "retired-vm", "caps": ["exec"], "enabled": false }
+]

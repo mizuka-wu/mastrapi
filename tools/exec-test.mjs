@@ -1,6 +1,7 @@
 // M11 拉取面验收:external 派单 / caps 双 fail-closed / claim 唯一 / 租约心跳-过期-回收-attempt 弃单 /
-// 迟到 report 拒绝留痕 / 两本账 basis 分列。纯 engine 级,CI 常跑。
-import { mkdtempSync, rmSync } from "node:fs";
+// 迟到 report 拒绝留痕 / 两本账 basis 分列 / ExecRegistry 名册(waiting_exec/unavailable/busy/disabled)。
+// 纯 engine 级,CI 常跑。
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Engine } from "../packages/core/src/engine.ts";
@@ -89,6 +90,29 @@ const def = engine.db.prepare("SELECT basis FROM usage_ledger WHERE gw_request_i
 ok(def.basis === "settled", "缺省 basis=settled");
 const mixed = engine.ticketShow(c.ticketId);
 ok(mixed.by_basis.length === 1 && mixed.by_basis[0].basis === "settled", "settled 票分列不受外票影响");
+
+// 7) ExecRegistry 名册:无人覆盖→waiting_exec;能覆盖→queued;poll 解锁;disabled/busy 闸
+writeFileSync(join(state, "executors.json"), JSON.stringify([
+  { id: "cloud-1", caps: ["net", "model.remote"], max_parallel: 1 },
+  { id: "box", caps: ["model.local"] },
+  { id: "off", caps: ["fs.read"], enabled: false },
+]));
+const d = engine.submit({ text: "外跑:名册无人能做", user: "bob", execHint: "external", caps: ["db"] });
+ok(engine.getTicket(d.ticketId).stage === "waiting_exec", "名册无覆盖→waiting_exec(不静默排队)");
+ok(engine.db.prepare("SELECT COUNT(*) n FROM domain_events WHERE type='exec.unavailable' AND subject=?").get(`ticket:${d.ticketId}`).n === 1, "exec.unavailable 事件");
+const e1 = engine.submit({ text: "外跑:名册有人做", user: "bob", execHint: "external", caps: ["net"] });
+ok(engine.getTicket(e1.ticketId).stage === "queued", "名册有覆盖→queued");
+ok(engine.execPoll(["db", "exec"], 5, "adhoc").some((t) => t.ticket_id === d.ticketId), "能力够的 poll 可解锁 waiting_exec");
+ok(engine.getTicket(d.ticketId).stage === "queued", "解锁后回 queued");
+ok(engine.db.prepare("SELECT COUNT(*) n FROM domain_events WHERE type='exec.resumed' AND subject=?").get(`ticket:${d.ticketId}`).n === 1, "exec.resumed 事件");
+const clc = engine.execClaim("cloud-1", e1.ticketId, ["net"]);
+ok(clc.ok === true, "cloud-1 领 net 票");
+const e2 = engine.submit({ text: "外跑:超并发", user: "bob", execHint: "external", caps: ["net"] });
+ok(engine.execClaim("cloud-1", e2.ticketId, ["net"]).conflict === "busy", "max_parallel=1 满→busy");
+const g = engine.submit({ text: "外跑:停机执行体专属", user: "bob", execHint: "external", caps: ["fs.read"] });
+ok(engine.getTicket(g.ticketId).stage === "waiting_exec", "disabled 执行体不算覆盖");
+ok(engine.execClaim("off", g.ticketId, ["fs.read"]).conflict === "disabled", "disabled 执行体 claim 被拒");
+ok(engine.db.prepare("SELECT last_seen FROM exec_health WHERE executor='adhoc'").get() !== undefined, "poll 带 executor 记健康");
 
 engine.db.close();
 rmSync(state, { recursive: true, force: true });

@@ -793,3 +793,12 @@ magpie 下发只管「**有哪些资源**」：① 写 provider 配置（gw.json
 - **为何自修改反要最严档**：自我修改污染的是**决策者**，一次中毒影响其后全部任务——生成与执行隔离在 L1 VM、回归全量跑、人工合并三道闸缺一不可。
 - **膨胀与失效**：skill 命中计数（ledger purpose=`skill:<name>`）；90 天零命中自动归档（移 `skills/_archive/`+事件）；active skills ≤50、pending 候选 ≤20；Router 注入只给 top-k 命中条目标题，永不全量灌。
 - 验收：L1 对照器纯函数；L2 候选走 trigger 全链；L3 历史票重放「更好」比率+误判率（无此数据=盲飞，与其它 L3 同基线）；专项=模拟自改：隔离分支→全量回归→人工合并→单条 revert 可回滚，九类文件被改时 CI allowlist 硬拦。
+
+### 32.7 ExecRegistry 名册 + waiting_exec（M11b，2026-12-12 落地）
+
+§32.2 的名册从纸面进文件：`<stateDir>/executors.json`（热读，缺失/坏=闸门关闭维持 M11a 行为）。
+
+- **覆盖判定在提交时**：名册存在且无任何 enabled 执行体 `caps ⊇ 任务声明` → 票即转 `waiting_exec` + `exec.unavailable`（watchdog 不必等超时——"没有可派对象"当场可知）。
+- **解锁在 poll 时**：任何能力足够的 poll（含未登记 ad-hoc 执行体）把 `waiting_exec` 拉回 `queued` + `exec.resumed`——名册是名册不是白名单，与「中心不主动连通执行体」的 pull 模型一致。
+- **claim 三道新闸**（全部 409 fail-closed）：`disabled`（enabled:false）/ `busy`（active 租约数 ≥ max_parallel）/ 原 caps·taken·stage 不变；claim/poll 写 `exec_health`（last_seen，健康降级窗留待运营数据定）。
+- 验收并入 `tools/exec-test.mjs` §7（waiting_exec 进/出、unavailable/resumed 事件各恰一条、busy、disabled、健康落行）；样例 `executors.example.json`。

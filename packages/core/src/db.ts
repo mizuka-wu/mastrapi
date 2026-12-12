@@ -66,6 +66,9 @@ export function migrate(db: DatabaseSync): void {
   );
   CREATE INDEX IF NOT EXISTS idx_lease_ticket ON exec_leases(ticket_id, status);
   CREATE INDEX IF NOT EXISTS idx_lease_expiry ON exec_leases(status, expires_ts);
+  CREATE TABLE IF NOT EXISTS exec_health (
+    executor TEXT PRIMARY KEY, last_seen TEXT NOT NULL
+  );
   `);
   // 旧库加列:CREATE IF NOT EXISTS 不补新字段,PRAGMA 探测后补。
   const cols = db.prepare("PRAGMA table_info(ticket)").all() as unknown as { name: string }[];

@@ -23,8 +23,9 @@
 | 租约治理 | TTL + watchdog 回收：过期→requeued/`attempt++`、派遣记 `lease expired`、3 次弃单；迟到 report 409 + `exec.late_report` 留痕（旧结果不得覆盖新派发） | `exec-test.mjs` + `exec-live-test.mjs` |
 | 两本账 | `basis=settled`（网关实测）/`reported_external`（外部自报，归因照票面）分列；unreported 缺列不并 0；`show`/`usage`/面板/审计全部按 basis 呈现 | `exec-live-test.mjs` + `audit-test.mjs` |
 | 外跑活体演示 | 零依赖演示执行体：`tools/external-agent-demo.mjs`（`--cmd` 在外部机器真跑命令，缺省模拟计算；可选迟到回写自检） | `exec-live-test.mjs`（临时 MASTRAPI_HOME + 随机端口，CI 常跑） |
+| ExecRegistry 名册（M11b） | `executors.json` 热读：名册存在且无人覆盖声明能力→提交即 `waiting_exec`+`exec.unavailable`；能力够的 poll 解锁（`exec.resumed`）；`busy`（max_parallel 满）/`disabled` claim 409；poll/claim 记 `exec_health`。名册非白名单：无文件=闸门关闭走当场校验 | `exec-test.mjs` §7、`executors.example.json` |
 
-> 边界：本次落地的是**拉取面 + 两本账 + 呈现面**。DESIGN §32.2 的 ExecRegistry 名册文件/caps 声明/健康闸/owner 授权、以及无可用执行体时自动转 `waiting_exec`，仍为设计未实现——当前 caps 在 claim 时当场校验（fail-closed），无人领的票停在 `queued` 等租约。
+> 边界（2026-12-12 M11b 更新）：拉取面 + 两本账 + 呈现面 + **ExecRegistry 名册**均已落地——`executors.json` 热读（caps 覆盖判定/disabled 排除/`max_parallel` 满→claim 409 busy）、名册存在且无人覆盖声明能力时提交即转 `waiting_exec` + `exec.unavailable`，能力匹配的 poll 自动解锁（`exec.resumed`），poll/claim 记 `exec_health`。名册**不是白名单**：无名册文件时闸门关闭，ad-hoc 执行体仍按当场校验（fail-closed）通行。**剩余未实现**：owner 授权硬闸（与 permissions 统一）、健康过期降级（last_seen 超窗视为不可用）。
 
 ### 对话与渠道
 

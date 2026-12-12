@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
@@ -211,6 +211,15 @@ export class Engine {
       throw e;
     }
     this.setStage(ticketId, "queued");
+    if (external) {
+      const need = input.caps?.length ? input.caps : Engine.MIN_CAPS;
+      const registry = this.executors();
+      if (registry.length && !registry.some((e) => e.enabled !== false && need.every((c) => e.caps.includes(c)))) {
+        // 名册存在却无人能盖住声明能力:转 waiting_exec 明示"没有可派对象",不静默排队。
+        this.setStage(ticketId, "waiting_exec", `no executor covers ${need.join(",")}`);
+        this.emit("exec.unavailable", `ticket:${ticketId}`, { need, registry: registry.map((e) => e.id) });
+      }
+    }
     this.emit("trigger.received", `trigger:${triggerId}`, { user, channel, ticketId });
     this.emit("ticket.created", `ticket:${ticketId}`, { alias, user, channel, exec: external ? "external" : "local" });
     return { ticketId, triggerId, assignmentId };
@@ -383,6 +392,38 @@ export class Engine {
   static readonly LEASE_TTL_MS = 900_000;
   static readonly MAX_ATTEMPTS = 3;
 
+  /**
+   * ExecRegistry 名册(`<stateDir>/executors.json`,热读):
+   * `[{ id, caps, enabled?, max_parallel?, owner?, kind? }]`——名册是名册不是调度器。
+   * 文件缺失/坏=空名册=闸门关闭(维持 queued,由 poll/claim 当场校验兜底)。
+   */
+  executors(): { id: string; caps: string[]; enabled?: boolean; max_parallel?: number }[] {
+    try {
+      const raw = JSON.parse(readFileSync(join(this.stateDir, "executors.json"), "utf8")) as unknown;
+      if (!Array.isArray(raw)) return [];
+      return raw
+        .filter((e): e is Record<string, unknown> => typeof e === "object" && e !== null)
+        .filter((e) => typeof e.id === "string" && Array.isArray(e.caps))
+        .map((e) => ({
+          id: String(e.id),
+          caps: (e.caps as unknown[]).map(String),
+          enabled: e.enabled !== false,
+          max_parallel: typeof e.max_parallel === "number" ? e.max_parallel : undefined,
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  private canCover(need: string[]): boolean {
+    return this.executors().some((e) => e.enabled !== false && need.every((c) => e.caps.includes(c)));
+  }
+
+  private touchHealth(executor: string): void {
+    this.db.prepare("INSERT INTO exec_health(executor,last_seen) VALUES(?,?) ON CONFLICT(executor) DO UPDATE SET last_seen=excluded.last_seen")
+      .run(executor, now());
+  }
+
   private declaredCaps(ticket: TicketRow): string[] {
     if (!ticket.caps) return Engine.MIN_CAPS;
     try {
@@ -393,18 +434,23 @@ export class Engine {
     }
   }
 
-  /** 可领任务=external 且 queued 且无有效租约,且执行体能力 ⊇ 任务声明(执行体未声明=领不到,双 fail-closed)。 */
-  execPoll(executorCaps: string[], limit = 5): { ticket_id: string; title: string; brief: string; caps: string[]; attempt: number }[] {
+  /** 可领任务=external 且 queued/waiting_exec 且无有效租约,且执行体能力 ⊇ 任务声明(双 fail-closed)。 */
+  execPoll(executorCaps: string[], limit = 5, executor?: string): { ticket_id: string; title: string; brief: string; caps: string[]; attempt: number }[] {
     if (!executorCaps.length) return [];
+    if (executor) this.touchHealth(executor);
     const rows = typedAll<TicketRow>(this.db.prepare(`
       SELECT t.* FROM ticket t
-      WHERE t.exec_hint='external' AND t.stage='queued'
+      WHERE t.exec_hint='external' AND t.stage IN ('queued','waiting_exec')
         AND NOT EXISTS (SELECT 1 FROM exec_leases l WHERE l.ticket_id=t.id AND l.status='active' AND l.expires_ts>?)
       ORDER BY t.created_ts LIMIT 50`), now());
     const out: { ticket_id: string; title: string; brief: string; caps: string[]; attempt: number }[] = [];
     for (const t of rows) {
       const need = this.declaredCaps(t);
       if (need.every((c) => executorCaps.includes(c))) {
+        if (t.stage === "waiting_exec") {
+          this.setStage(t.id, "queued", "capable executor appeared");
+          this.emit("exec.resumed", `ticket:${t.id}`, { executor: executor ?? "anon" });
+        }
         out.push({ ticket_id: t.id, title: t.title, brief: t.brief, caps: need, attempt: t.exec_attempts });
         if (out.length >= limit) break;
       }
@@ -414,7 +460,7 @@ export class Engine {
 
   /** 单行 CAS:并发双 claim 恰好一成功,其余 409(taken)。 */
   execClaim(executor: string, ticketId: string, executorCaps: string[], ttlMs = Engine.LEASE_TTL_MS):
-    { ok: true; leaseId: string; expiresAt: string } | { ok: false; conflict: "no_ticket" | "stage" | "taken" | "caps" } {
+    { ok: true; leaseId: string; expiresAt: string } | { ok: false; conflict: "no_ticket" | "stage" | "taken" | "caps" | "disabled" | "busy" } {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const t = this.getTicket(ticketId);
@@ -437,6 +483,20 @@ export class Engine {
         this.db.exec("ROLLBACK");
         return { ok: false, conflict: "caps" };
       }
+      const def = this.executors().find((e) => e.id === executor);
+      if (def && def.enabled === false) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, conflict: "disabled" };
+      }
+      if (def?.max_parallel !== undefined) {
+        const active = typed<{ n: number }>(
+          this.db.prepare("SELECT COUNT(*) AS n FROM exec_leases WHERE executor=? AND status='active' AND expires_ts>?"), executor, now());
+        if ((active?.n ?? 0) >= def.max_parallel) {
+          this.db.exec("ROLLBACK");
+          return { ok: false, conflict: "busy" };
+        }
+      }
+      this.touchHealth(executor);
       const leaseId = uid("lse");
       const assignmentId = uid("asg");
       const expiresAt = new Date(Date.now() + ttlMs).toISOString();

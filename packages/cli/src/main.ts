@@ -128,7 +128,7 @@ async function adminRouter(engine: Engine, router: Router | undefined, req: Inco
   }
   if (req.method === "GET" && url.pathname === "/v1/exec/poll") {
     const caps = (url.searchParams.get("caps") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-    sendJson(res, 200, { tasks: engine.execPoll(caps, Number(url.searchParams.get("limit") ?? "5")) });
+    sendJson(res, 200, { tasks: engine.execPoll(caps, Number(url.searchParams.get("limit") ?? "5"), url.searchParams.get("executor") ?? undefined) });
     return true;
   }
   if (req.method === "POST" && url.pathname === "/v1/exec/claim") {
